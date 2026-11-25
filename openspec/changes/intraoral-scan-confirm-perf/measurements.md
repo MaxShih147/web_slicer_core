@@ -60,6 +60,34 @@
 
 主執行緒卡頓（匯出 STL）新舊相同：點擊時約 0.5 秒、口掃檢查尾段約 0.5–0.8 秒。
 
+## 5. 真實牙科檔（tasks 1.3、5.2）
+
+- 檔案：`4_Resource/牙科模型檔/各模式基礎測試/` 的 6 種模式、13 個檔（2.9 萬–54.5 萬面）。本文只列模式，不列檔名。
+- 方法：舊（`090b4d4`，`load_trimesh`）與新（`load_stl_mesh`）各跑 2 輪、交替執行。比對 `confirm_dental_model_type(intraoral_scan)` 與 `classify_dental_model`。腳本：`real_compare.py`、`real_mesh_eq.py`。
+- 網格一致性：13 個檔的 `vertices`、`faces`、`face_normals` 在 `load_trimesh` 與 `load_stl_mesh` 之間完全相同（`np.array_equal`）。
+
+| 模式資料夾 | 面數 | 開放邊緣 | `confirmed` | `classify` | 新舊相同 | 口掃檢查 舊 → 新（讀檔＋判斷，秒，第 2 輪） |
+|---|---|---|---|---|---|---|
+| CB | 28,720 | 0 | false | crown | 是 | 0.59 → 0.55 |
+| CB | 178,494 | 0 | false | bridge | 是 | 0.37 → 0.12 |
+| CB | 70,930 | 0 | false | crown | 是 | 0.14 → 0.05 |
+| U 型 | 361,184 | 3,626 | false | u_shaped_dental_model | 是 | 0.80 → 0.65 |
+| U 型 | 293,095 | 3,505 | false | u_shaped_dental_model | 是 | 0.63 → 0.49 |
+| 口掃 | 281,479 | 1,070 | **true** | intraoral_scan | 是 | 0.57 → 0.46 |
+| 口掃 | 291,327 | 1,047 | **true** | intraoral_scan | 是 | 0.60 → 0.48 |
+| 咬合板 | 545,428 | 0 | false | splint | 是 | 1.33 → 0.44 |
+| 咬合板 | 162,370 | 0 | false | splint | 是 | 0.33 → 0.10 |
+| 手術導板 | 152,854 | 0 | false | surgical_guide | 是 | 0.31 → 0.09 |
+| 手術導板 | 86,228 | 0 | false | surgical_guide | 是 | 0.16 → 0.04 |
+| 牙科模型 | 166,672 | 0 | false | dental_model | 是 | 0.31 → 0.10 |
+| 牙科模型 | 166,250 | 0 | false | dental_model | 是 | 0.33 → 0.10 |
+
+- 4 輪的 `confirmed` 與 `classify` 全部相同。兩個口掃檔仍確認為 `true`。
+- 有開放邊緣的檔（口掃、U 型）不走 B2，只省讀檔時間（約 0.1 秒）。
+- 封閉的檔走 B2，判斷從 0.1–0.8 秒降到 0.01–0.15 秒。
+- 這些真實檔都小於 60 萬面，口掃檢查原本就在 1.4 秒以內。本 change 的大幅提速只出現在百萬面以上的大型模型。
+- CB 第 1 個檔的讀檔約 0.55 秒，新舊相同，是該行程第一次讀檔的固定成本。
+
 ## 解讀
 
 - 口掃檢查：5M 約 16.3 → 6.6 秒（−60%），1M 約 3.0 → 1.5 秒（−50%）。
@@ -70,5 +98,5 @@
 
 ## 沒有量到
 
-- **真實牙科模型與口掃檔**（tasks 1.3、5.2）：取得後比對 `confirmed` 與 `classify-model` 結果。有開放邊緣的真實口掃檔只受益於 A（不走 B2）。
-- Crown & Bridge、Splint 模式：口掃檢查相同，未另外量。
+- 真實檔的 HTTP 與前端 UI 全程：只量了 in-process。端點用的就是同一段讀檔＋判斷。
+- 大於百萬面的真實牙科檔：手邊沒有，只用合成檔 `TriangleStress_1M`／`5M` 量。

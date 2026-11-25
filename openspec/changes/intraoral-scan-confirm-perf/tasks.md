@@ -2,7 +2,7 @@
 
 - [x] 1.1 在功能分支跑 `pytest agent/tests/ -q`，記錄改前的通過／失敗數作為基準（1845 passed、1 failed：既有的 `test_prz_print_time.py::test_6_11_single_normal_layer_full_params`）
 - [x] 1.2 確認優化前數字已記錄於 `6_Handoff/baseline-2026-11-25/`（端點 16.0–16.6 秒、`load_trimesh` 7.59–9.89 秒、判斷 8.40–11.40 秒、GET 最長延遲 6.98 秒）
-- [ ] 1.3 向交接人索取真實牙科模型與口掃檔（非 `DS-Online/test-models/` 病患資料）；取不到時在交付說明註明只用合成檔驗證
+- [x] 1.3 向交接人索取真實牙科模型與口掃檔（非 `DS-Online/test-models/` 病患資料）；取不到時在交付說明註明只用合成檔驗證（已取得：`4_Resource/牙科模型檔/各模式基礎測試/`，6 種模式共 13 個檔）
 
 ## 2. A：numpy 讀檔（D1）
 
@@ -30,7 +30,7 @@
 ## 5. 驗收與量測
 
 - [x] 5.1 跑完整 `pytest agent/tests/ -q`，與 1.1 基準比較，沒有新增失敗
-- [ ] 5.2 有真實檔案時：對每個檔案比對改前改後 `confirm-model-type`（`intraoral_scan`）的 `confirmed` 與 `classify-model` 的結果完全相同
+- [x] 5.2 有真實檔案時：對每個檔案比對改前改後 `confirm-model-type`（`intraoral_scan`）的 `confirmed` 與 `classify-model` 的結果完全相同（13 個真實檔全部相同，見 measurements.md 第 5 節）
 - [x] 5.3 用 `6_Handoff/baseline-2026-11-25/` 的同一套腳本重量（`time_confirm.py`、`bench_support.py --confirm`、`block_probe.py`），同一台機器、新舊交替
 - [x] 5.4 在 DS-Online 以 Dental Model 模式實際操作 5M 自動支撐（第 1 次與再按一次），以 `scratch_support_timer.js` 計時
 - [x] 5.5 把修改後數字填入前後比較頁（`auto-support-before-after.html` 的 `DATA`，發布到同一網址），並寫入本 change 的 `measurements.md`
