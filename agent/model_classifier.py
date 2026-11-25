@@ -539,8 +539,22 @@ def _compute_derived_ratios(features: ModelFeatures) -> None:
 
 
 
+def _fill_open_boundary(features: ModelFeatures, mesh: "trimesh.Trimesh") -> None:
+    """OpenBoundary group: fill the open-edge fields, or log and leave them None."""
+    try:
+        _bd = open_boundary_stats(mesh)
+        features.open_edge_count             = _bd["open_edge_count"]
+        features.boundary_loop_count         = _bd["boundary_loop_count"]
+        features.total_open_edge_length_mm   = _bd["total_open_edge_length_mm"]
+        features.largest_loop_length_mm      = _bd["largest_loop_length_mm"]
+    except Exception as _exc:
+        logger.error("OpenBoundary extraction failed: %s", _exc)
+
+
 def extract_model_features(
-    mesh: "trimesh.Trimesh", skip_projection_shape: bool = False
+    mesh: "trimesh.Trimesh",
+    skip_projection_shape: bool = False,
+    stop_if_closed: bool = False,
 ) -> ModelFeatures:
     """Run all four feature extraction groups and return a populated ModelFeatures.
 
@@ -557,9 +571,25 @@ def extract_model_features(
     ProjectionShape-derived field or signal (see design.md D4). Not exposed as
     an API parameter; classify_dental_model() and all other confirm() targets
     always run the full group.
+
+    stop_if_closed: when True, OpenBoundary runs first and, if the mesh has
+    no open edge at all, extraction stops there (only the open-boundary fields
+    and the ratios derived from them are set). Only confirm_dental_model_type()
+    passes True, and only for target == INTRAORAL_SCAN: a closed mesh can
+    never reach P3, the one branch that confirms an intraoral scan
+    (intraoral-scan-confirm-perf D3). The groups are independent, so running
+    OpenBoundary first changes no value.
     """
     features = ModelFeatures()
     _pca_axes = None  # intermediate, required by ProjectionShape; not stored in features
+
+    open_boundary_done = False
+    if stop_if_closed:
+        _fill_open_boundary(features, mesh)
+        open_boundary_done = True
+        if features.open_edge_count == 0:
+            _compute_derived_ratios(features)
+            return features
 
     # ----- PCA -----
     try:
@@ -599,14 +629,8 @@ def extract_model_features(
             logger.error("ProjectionShape extraction failed: %s", _exc)
 
     # ----- OpenBoundary -----
-    try:
-        _bd = open_boundary_stats(mesh)
-        features.open_edge_count             = _bd["open_edge_count"]
-        features.boundary_loop_count         = _bd["boundary_loop_count"]
-        features.total_open_edge_length_mm   = _bd["total_open_edge_length_mm"]
-        features.largest_loop_length_mm      = _bd["largest_loop_length_mm"]
-    except Exception as _exc:
-        logger.error("OpenBoundary extraction failed: %s", _exc)
+    if not open_boundary_done:
+        _fill_open_boundary(features, mesh)
 
     # ----- FlatPlane -----
     try:
@@ -1406,9 +1430,16 @@ def confirm_dental_model_type(mesh: "trimesh.Trimesh", target: DentalModelType) 
     no branch reachable for this target reads any ProjectionShape-derived field
     or signal (see design.md D4). All other targets still run full extraction.
     """
+    is_intraoral = target == DentalModelType.INTRAORAL_SCAN
     features = extract_model_features(
-        mesh, skip_projection_shape=(target == DentalModelType.INTRAORAL_SCAN)
+        mesh, skip_projection_shape=is_intraoral, stop_if_closed=is_intraoral
     )
+
+    # ---- No open edge: P3 cannot fire, so this is no intraoral scan ----
+    # largest_loop_length_mm is 0, large_open_boundary_score is 0 < STRONG_SIGNAL_MIN
+    # (intraoral-scan-confirm-perf D3).
+    if is_intraoral and features.open_edge_count == 0:
+        return False
 
     # ---- P0: PCA failed ----
     if features.axis_l1_mm is None:

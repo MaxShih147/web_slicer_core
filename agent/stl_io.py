@@ -33,12 +33,8 @@ _FACE_DTYPE = np.dtype(
 assert _FACE_DTYPE.itemsize == FACE_BYTES
 
 
-def read_binary_stl_triangles(path) -> Optional[np.ndarray]:
-    """``(n, 3, 3) float32`` corners of a binary STL, or None.
-
-    None unless the file is exactly ``84 + 50 * n`` bytes with ``n > 0`` --
-    ASCII STL, padded or truncated files are left to ``trimesh.load``.
-    """
+def _read_binary_stl_records(path) -> Optional[np.ndarray]:
+    """All ``_FACE_DTYPE`` records of a binary STL, or None (see below)."""
     path = Path(path)
     size = path.stat().st_size
     if size < HEADER_BYTES:
@@ -50,6 +46,18 @@ def read_binary_stl_triangles(path) -> Optional[np.ndarray]:
             return None
         records = np.fromfile(f, dtype=_FACE_DTYPE, count=n)
     if len(records) != n:
+        return None
+    return records
+
+
+def read_binary_stl_triangles(path) -> Optional[np.ndarray]:
+    """``(n, 3, 3) float32`` corners of a binary STL, or None.
+
+    None unless the file is exactly ``84 + 50 * n`` bytes with ``n > 0`` --
+    ASCII STL, padded or truncated files are left to ``trimesh.load``.
+    """
+    records = _read_binary_stl_records(path)
+    if records is None:
         return None
     return np.ascontiguousarray(records["corners"])
 
@@ -157,6 +165,36 @@ def _group_exact(keys: np.ndarray):
     rows = np.ascontiguousarray(keys).view(np.dtype((np.void, keys.dtype.itemsize * 3))).ravel()
     _, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
     return first, inverse.reshape(-1)
+
+
+def load_stl_mesh(path) -> "trimesh.Trimesh":
+    """Load an STL as ``sla_operations.load_trimesh`` does, faster for binary.
+
+    A binary STL is read and welded with numpy and built with
+    ``process=False``: vertices, faces and face_normals equal what
+    ``trimesh.load(process=True)`` gives. The file's own normals are handed
+    to trimesh just as its STL loader does, so trimesh applies the same rule
+    to them (kept when they agree with the winding, recomputed when not);
+    they are filtered by the same finite-corner mask the weld uses. Anything
+    the binary reader turns down goes to ``load_trimesh`` as is
+    (intraoral-scan-confirm-perf D1).
+    """
+    import trimesh
+
+    records = _read_binary_stl_records(path)
+    if records is None:
+        from . import sla_operations  # lazy: sla_operations imports this module
+
+        return sla_operations.load_trimesh(path)
+    tris = np.ascontiguousarray(records["corners"])
+    normals = records["normal"]
+    finite = np.isfinite(tris).all(axis=(1, 2))
+    if not finite.all():
+        normals = normals[finite]
+    vertices, faces = merge_triangle_vertices(tris)
+    return trimesh.Trimesh(
+        vertices=vertices, faces=faces, face_normals=normals, process=False
+    )
 
 
 def face_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
