@@ -93,5 +93,7 @@ DS-Online 在四種牙科模式（Generic 除外）一律以 `target_type=intrao
 
 ## Open Questions
 
-- 是否把 B2 放寬為「最大開放邊界環長 < 33 mm」以涵蓋有小破洞的模型？需要真實檔案評估收益。
-- 是否在同一輪把 `stop_if_closed` 也用於 `classify-model`？目前不做：`classify` 需要回傳完整類型，封閉模型仍可能是其他類型。
+以下 2 題不在本 change 處理，移到後續 change（2026-11-29 決定）。
+
+- 是否把 B2 放寬為「最大開放邊界環長 < 33 mm」以涵蓋有小破洞的模型？需要真實檔案評估收益。13 個真實檔中，有破洞的都是口掃與 U 型（開放邊緣 1,000 以上），沒有「小破洞」案例。
+- 是否把 `stop_if_closed` 也用於 `classify-model`？`classify` 需要回傳完整類型，封閉模型仍可能是其他類型，不能套用同一個提早回傳。
