@@ -243,8 +243,19 @@ def _english_locale_env() -> dict:
 
 
 def load_trimesh(path) -> "trimesh.Trimesh":
-    """Load an STL file as a single trimesh.Trimesh."""
+    """Load an STL file as a single trimesh.Trimesh.
+
+    A binary STL is read and welded with numpy (``stl_io``), about twice as
+    fast on large files, with the same vertices, faces and face_normals that
+    ``trimesh.load`` gives. Anything else goes to ``trimesh.load``
+    (intraoral-scan-confirm-perf D1).
+    """
     import trimesh
+    from .stl_io import load_binary_stl_mesh
+
+    mesh = load_binary_stl_mesh(path)
+    if mesh is not None:
+        return mesh
     mesh = trimesh.load(str(path))
     if isinstance(mesh, trimesh.Scene):
         mesh = trimesh.util.concatenate(mesh.dump())

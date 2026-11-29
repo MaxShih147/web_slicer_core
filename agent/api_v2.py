@@ -2384,7 +2384,12 @@ async def confirm_model_type_endpoint(
         tmp.write(content)
         tmp_path = tmp.name
 
-    try:
+    # Read and classify in one worker-thread hop: a 5M read alone holds the
+    # thread for seconds, and on the event loop it stalled every other
+    # request (intraoral-scan-confirm-perf D2). Each step's failure keeps the
+    # error code it had: unreadable or empty STL -> INVALID_MODEL, anything
+    # the classifier raises -> INTERNAL_ERROR.
+    def read_and_confirm():
         try:
             mesh = load_trimesh(tmp_path)
             if len(mesh.faces) == 0:
@@ -2395,11 +2400,14 @@ async def confirm_model_type_endpoint(
             raise invalid_model(f"STL content is corrupted or format is invalid: {exc}")
 
         try:
-            confirmed = await asyncio.to_thread(confirm_dental_model_type, mesh, parsed_target)
+            return confirm_dental_model_type(mesh, parsed_target)
         except APIError:
             raise
         except Exception as exc:
             raise internal_error(f"Confirmation failed unexpectedly: {exc}")
+
+    try:
+        confirmed = await asyncio.to_thread(read_and_confirm)
     finally:
         os.unlink(tmp_path)
 
