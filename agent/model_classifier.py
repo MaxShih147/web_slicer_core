@@ -219,6 +219,56 @@ def open_boundary_stats(mesh: "trimesh.Trimesh") -> dict:
     }
 
 
+_PLANE_OFFSET_STEP = 0.2
+
+
+def _float_plane_group_inverse(normals: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Grouping before classifier-plane-group-int-keys: 4-column float unique."""
+    qn = np.round(normals, 2)
+    qo = np.round(offsets / _PLANE_OFFSET_STEP) * _PLANE_OFFSET_STEP
+    keys_matrix = np.column_stack([qn, qo[:, None]])          # (M, 4)
+    _, inv = np.unique(keys_matrix, axis=0, return_inverse=True)
+    return inv.ravel().astype(np.int64)
+
+
+def group_faces_by_quantized_plane(normals: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Group label per face: normal rounded to 0.01, offset to 0.2 mm.
+
+    Packs the quantized values into one int64 key and runs a 1D np.unique,
+    which is far faster than the 4-column float np.unique(axis=0) it replaces.
+    np.round(x, 2) is rint(x * 100) / 100, so equal integers give equal floats
+    and the groups are the same. Integers have no -0, so -0.0 and 0.0 share a
+    group, as the float unique already does on numpy 2.5.2.
+
+    Non-finite values, or a key range that would overflow int64, fall back to
+    the float grouping.
+
+    Labels are consecutive from 0, ordered by key; callers must not depend on
+    the label order.
+    """
+    m = len(normals)
+    if m == 0:
+        return np.zeros(0, dtype=np.int64)
+    if not (np.isfinite(normals).all() and np.isfinite(offsets).all()):
+        return _float_plane_group_inverse(normals, offsets)
+
+    kn = np.rint(normals * 100.0)
+    ko = np.rint(offsets / _PLANE_OFFSET_STEP)
+    kn_min = float(kn.min())
+    ko_min = float(ko.min())
+    n_span = float(kn.max()) - kn_min + 1.0
+    o_span = float(ko.max()) - ko_min + 1.0
+    if n_span ** 3 * o_span >= 2.0 ** 62:
+        return _float_plane_group_inverse(normals, offsets)
+
+    n_span_i = int(n_span)
+    kn_i = (kn - kn_min).astype(np.int64)
+    key = (kn_i[:, 0] * n_span_i + kn_i[:, 1]) * n_span_i + kn_i[:, 2]
+    key = key * int(o_span) + (ko - ko_min).astype(np.int64)
+    _, inv = np.unique(key, return_inverse=True)
+    return inv.ravel().astype(np.int64)
+
+
 def large_outer_flat_plane_stats(mesh: "trimesh.Trimesh") -> dict:
     """Largest near-coplanar face group + one-side vertex check.
 
@@ -231,18 +281,12 @@ def large_outer_flat_plane_stats(mesh: "trimesh.Trimesh") -> dict:
     centroids = mesh.vertices[mesh.faces].mean(axis=1)    # (M, 3)
     offsets   = np.einsum("ij,ij->i", normals, centroids) # plane offset per face
 
-    # Quantize for grouping: normal to 2 dp, offset to nearest 0.2 mm
-    OFFSET_STEP = 0.2
-    qn = np.round(normals, 2)
-    qo = np.round(offsets / OFFSET_STEP) * OFFSET_STEP
-
     weighted_normals   = normals   * areas[:, None]   # (M, 3) — computed once
     weighted_centroids = centroids * areas[:, None]   # (M, 3) — computed once
 
-    # Vectorized grouping: replaces Python for-loop (M dict ops) with NumPy unique+bincount
-    keys_matrix = np.column_stack([qn, qo[:, None]])          # (M, 4)
-    _, inv, group_counts = np.unique(keys_matrix, axis=0,
-                                      return_inverse=True, return_counts=True)
+    # Group faces by quantized normal (0.01) and plane offset (0.2 mm)
+    inv = group_faces_by_quantized_plane(normals, offsets)
+    group_counts = np.bincount(inv) if len(inv) else np.zeros(0, dtype=np.int64)
     n_groups = len(group_counts)
     if n_groups > 0:
         group_areas = np.bincount(inv, weights=areas, minlength=n_groups)
