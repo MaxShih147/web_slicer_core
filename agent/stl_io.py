@@ -167,25 +167,23 @@ def _group_exact(keys: np.ndarray):
     return first, inverse.reshape(-1)
 
 
-def load_stl_mesh(path) -> "trimesh.Trimesh":
-    """Load an STL as ``sla_operations.load_trimesh`` does, faster for binary.
+def load_binary_stl_mesh(path) -> Optional["trimesh.Trimesh"]:
+    """A binary STL as ``trimesh.load(path)`` gives it, or None.
 
-    A binary STL is read and welded with numpy and built with
-    ``process=False``: vertices, faces and face_normals equal what
-    ``trimesh.load(process=True)`` gives. The file's own normals are handed
-    to trimesh just as its STL loader does, so trimesh applies the same rule
-    to them (kept when they agree with the winding, recomputed when not);
-    they are filtered by the same finite-corner mask the weld uses. Anything
-    the binary reader turns down goes to ``load_trimesh`` as is
-    (intraoral-scan-confirm-perf D1).
+    The file is read and welded with numpy and built with ``process=False``:
+    vertices, faces and face_normals equal what ``trimesh.load(process=True)``
+    gives. The file's own normals are handed to trimesh just as its STL loader
+    does, so trimesh applies the same rule to them (kept when they agree with
+    the winding, recomputed when not); they are filtered by the same
+    finite-corner mask the weld uses. None for anything the binary reader
+    turns down (ASCII, length mismatch, zero faces): the caller leaves those
+    to ``trimesh.load`` (intraoral-scan-confirm-perf D1).
     """
     import trimesh
 
     records = _read_binary_stl_records(path)
     if records is None:
-        from . import sla_operations  # lazy: sla_operations imports this module
-
-        return sla_operations.load_trimesh(path)
+        return None
     tris = np.ascontiguousarray(records["corners"])
     normals = records["normal"]
     finite = np.isfinite(tris).all(axis=(1, 2))

@@ -1,33 +1,37 @@
 ## ADDED Requirements
 
-### Requirement: confirm-model-type 的 numpy 讀檔不得改變 mesh
+### Requirement: STL 讀檔的 numpy 路徑不得改變 mesh
 
-`POST /api/v2/confirm-model-type` 讀取 binary STL 時改走 numpy（`read_binary_stl_triangles` ＋ `merge_triangle_vertices`，再以 `process=False` 建立 `trimesh.Trimesh`），SHALL 產生與 `load_trimesh`（`trimesh.load`，`process=True`）完全相同的 mesh：`vertices`、`faces` 逐元素相同且順序相同，`face_normals` 相同。
+`agent/sla_operations.py` 的 `load_trimesh(path)` 讀取 binary STL 時改走 numpy（讀出全部紀錄 ＋ `merge_triangle_vertices`，再以 `process=False` 建立 `trimesh.Trimesh`），SHALL 產生與 `trimesh.load(path)`（`process=True`）完全相同的 mesh：`vertices`、`faces` 逐元素相同且順序相同，`face_normals` 相同。所有呼叫 `load_trimesh` 的端點都走這條路徑，包括 `confirm-model-type`、`classify-model`、`auto-orient`、`slices/{job_id}/ortho-process`、`slices/{job_id}/generate-hex-grid`。
 
-numpy 讀法無法處理的輸入（ASCII STL、檔案長度不等於 `84 + 面數 × 50`、面數為 0）SHALL 退回 `load_trimesh`，行為與本次變更前相同。
+numpy 讀法無法處理的輸入（ASCII STL、檔案長度不等於 `84 + 面數 × 50`、面數為 0）SHALL 改用 `trimesh.load`，行為與本次變更前相同。
 
 端點的錯誤碼與 HTTP status SHALL 與本次變更前相同：無法解析或沒有三角面的內容回 `INVALID_MODEL`（422），其餘條件維持 `dental-model-type-confirm` 能力「API 輸入驗證」requirement 的對照表。
 
-#### Scenario: binary STL 的 mesh 與 load_trimesh 相同
-- **WHEN** 對同一份 binary STL，分別以 numpy 讀法與 `load_trimesh` 建立 mesh
+#### Scenario: binary STL 的 mesh 與 trimesh.load 相同
+- **WHEN** 對同一份 binary STL，分別以 `load_trimesh` 與 `trimesh.load` 建立 mesh
 - **THEN** 兩者的 `vertices`、`faces`、`face_normals` SHALL 逐元素相等（含順序）
 
 #### Scenario: 含 NaN、重複、退化三角形的 binary STL
 - **WHEN** binary STL 含有座標為 NaN 的三角形、完全重複的三角形或三點共線的退化三角形
-- **THEN** numpy 讀法建立的 mesh SHALL 與 `load_trimesh` 的結果逐元素相等
+- **THEN** `load_trimesh` 建立的 mesh SHALL 與 `trimesh.load` 的結果逐元素相等
 
-#### Scenario: ASCII STL 退回 load_trimesh
+#### Scenario: ASCII STL 改用 trimesh.load
 - **WHEN** 上傳的檔案是 ASCII STL
-- **THEN** 端點 SHALL 以 `load_trimesh` 讀取
+- **THEN** `load_trimesh` SHALL 以 `trimesh.load` 讀取
 - **AND** `data.confirmed` SHALL 與本次變更前相同
 
-#### Scenario: 長度不符的 binary STL 退回 load_trimesh
+#### Scenario: 長度不符的 binary STL 改用 trimesh.load
 - **WHEN** binary STL 的檔案長度不等於 `84 + 面數 × 50`
-- **THEN** 端點 SHALL 以 `load_trimesh` 讀取，回應（成功值或錯誤碼）SHALL 與本次變更前相同
+- **THEN** `load_trimesh` SHALL 以 `trimesh.load` 讀取，回應（成功值或錯誤碼）SHALL 與本次變更前相同
 
 #### Scenario: 確認結果不變
 - **WHEN** 對同一份 STL 與同一個 `target_type`，分別在本次變更前後呼叫 `POST /api/v2/confirm-model-type`
 - **THEN** 兩次的 `data.confirmed` SHALL 相等
+
+#### Scenario: 其他讀 STL 的端點結果不變
+- **WHEN** `classify-model`、`auto-orient`、`ortho-process`、`generate-hex-grid` 讀取同一份 binary STL
+- **THEN** 讀到的 mesh SHALL 與本次變更前相同，回應 SHALL 與本次變更前相同
 
 ### Requirement: confirm-model-type 不得佔住 agent 事件迴圈
 

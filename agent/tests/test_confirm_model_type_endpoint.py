@@ -78,9 +78,7 @@ def test_event_loop_keeps_running_during_a_slow_read(monkeypatch):
         time.sleep(0.6)
         return real_mesh
 
-    # Whichever reader the endpoint uses, it is the slow one.
     monkeypatch.setattr(api_v2, "load_trimesh", slow_read)
-    monkeypatch.setattr(api_v2, "load_stl_mesh", slow_read, raising=False)
 
     async def scenario():
         ticks = []

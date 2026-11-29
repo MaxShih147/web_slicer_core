@@ -97,7 +97,6 @@ from .sla_operations import (
     write_prior_supports_input,
     write_support_points_input,
 )
-from .stl_io import load_stl_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -2392,7 +2391,7 @@ async def confirm_model_type_endpoint(
     # the classifier raises -> INTERNAL_ERROR.
     def read_and_confirm():
         try:
-            mesh = load_stl_mesh(tmp_path)
+            mesh = load_trimesh(tmp_path)
             if len(mesh.faces) == 0:
                 raise ValueError("empty mesh")
         except APIError:

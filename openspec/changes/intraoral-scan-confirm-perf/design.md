@@ -29,7 +29,7 @@ DS-Online 在四種牙科模式（Generic 除外）一律以 `target_type=intrao
 
 - 5M 口掃檢查由約 16.6 秒降到約 5 秒以內（封閉模型）。
 - 確認期間 agent 其他請求不再被卡住（最長延遲 < 1 秒）。
-- `data.confirmed`、錯誤碼、`classify-model` 行為完全不變。
+- `data.confirmed`、錯誤碼、`classify-model` 的回應完全不變。
 
 **Non-Goals:**
 
@@ -40,17 +40,21 @@ DS-Online 在四種牙科模式（Generic 除外）一律以 `target_type=intrao
 
 ## Decisions
 
-### D1. 讀檔：binary 走 numpy，其餘退回 `load_trimesh`
+### D1. 讀檔：`load_trimesh` 內 binary 走 numpy，其餘照舊 `trimesh.load`
 
-新增一個小函式（暫名 `load_stl_mesh(path)`，放在 `agent/stl_io.py` 或端點附近）：
+在 `agent/stl_io.py` 新增 `load_binary_stl_mesh(path)`，由共用的 `sla_operations.load_trimesh` 先呼叫；回傳 None 時，`load_trimesh` 照舊呼叫 `trimesh.load`：
 
-1. 讀出 binary STL 的全部紀錄（角點＋檔案內法向量）；檔案不是嚴格的 binary STL（ASCII、長度不符、面數 0）時回傳 `load_trimesh(path)`。
+1. 讀出 binary STL 的全部紀錄（角點＋檔案內法向量）；檔案不是嚴格的 binary STL（ASCII、長度不符、面數 0）時回傳 None。
 2. `vertices, faces = merge_triangle_vertices(tris)`。
 3. 回傳 `trimesh.Trimesh(vertices=vertices, faces=faces, face_normals=<檔案內法向量，套用與合併相同的有限值遮罩>, process=False)`。
 
 **為什麼要傳入檔案內的法向量**（實作時修正）：原本以為 `trimesh.load` 一律由頂點重算法向量，實作時的測試推翻了這個假設。trimesh 的 STL 載入器會把檔案內的法向量交給 `Trimesh`，`Trimesh` 再判斷：方向與繞序一致就採用檔案值（float32 精度），不一致才重算。`TriangleStress_1M.stl` 的檔案法向量與繞序不一致，所以看起來像「一律重算」；`write_binary_stl` 寫出的檔案則會被採用，與重算值有約 1e-8 的差。把檔案法向量交給 `Trimesh` 後，trimesh 套用同一套規則，封閉、開放、含 NaN／重複／退化面、法向量錯誤的檔案與 1M、5M 實檔的 `face_normals` 全部逐元素相同。
 
 **實測時間（5M）**：讀檔 0.05 秒、頂點合併 3.48 秒、建 `Trimesh` 0.04 秒、首次取 `face_normals`（驗證檔案法向量）0.86 秒，合計約 4.4–5.6 秒，`load_trimesh` 為 7.3–9.9 秒。比原先預估的約 3 秒慢，主要成本是頂點合併。
+
+**為什麼放在 `load_trimesh` 內，不另開讀檔函式**（實作後調整）：初版另外做了 `load_stl_mesh`，只給 `confirm-model-type` 用。讀到的 mesh 已證明與 `trimesh.load` 逐元素相同，所以改放進共用的 `load_trimesh`，讓 `classify-model`、`auto-orient`、`ortho-process`、`generate-hex-grid` 也一起變快，並只留一個讀檔入口。技術不變，只換位置。13 個真實牙科檔與 1M、5M 合成檔的 mesh 都和 `trimesh.load` 相同（measurements.md 第 6 節）。
+
+**不採用 `trimesh.load(process=False)` 再合併**：這樣 ASCII STL 也能用新合併，但讀檔方式改變，要重新驗證，列為後續 change。也不加入 `process(validate=True)` 的退化面、重複面、法向量修正：舊版沒做，加了會改變 mesh。
 
 **替代方案**：直接用 `np.frombuffer(content)` 解析，省掉暫存檔寫入（258 MB 約 0.3 秒）。暫不採用：`read_binary_stl_triangles` 只吃路徑，改介面會擴大範圍；暫存檔另有既有的清理流程。量測後若寫檔佔比明顯再評估。
 

@@ -9,9 +9,9 @@ Dental Model、Crown & Bridge、Splint、Surgical Guide 四種模式按「生成
 
 ## What Changes
 
-- **A. 讀檔改用 numpy，並移出事件迴圈**：`confirm-model-type` 端點讀 binary STL 時，改用 `agent/stl_io.py` 已有的 `read_binary_stl_triangles` ＋ `merge_triangle_vertices`（F1-3 壓印已採用、已驗證與 `trimesh.load(process=True)` 逐元素相同），建出 `trimesh.Trimesh(process=False)`。ASCII STL 或 numpy 讀取失敗時，退回現有的 `load_trimesh`。整段讀檔改在背景執行緒執行（`asyncio.to_thread`），不再佔住事件迴圈。
+- **A. 讀檔改用 numpy，並移出事件迴圈**：共用的 `load_trimesh` 讀 binary STL 時，改用 `agent/stl_io.py` 已有的 binary 讀取 ＋ `merge_triangle_vertices`（F1-3 壓印已採用、已驗證與 `trimesh.load(process=True)` 逐元素相同），建出 `trimesh.Trimesh(process=False)`。ASCII STL 或 numpy 讀取失敗時，照舊用 `trimesh.load`。所有呼叫 `load_trimesh` 的端點都會變快（`classify-model`、`auto-orient`、`ortho-process`、`generate-hex-grid`），讀到的 mesh 不變。`confirm-model-type` 的讀檔另外改在背景執行緒執行（`asyncio.to_thread`），不再佔住事件迴圈。
 - **B2. `intraoral_scan` 目標在沒有開放邊緣時提早回傳 False**：`confirm_dental_model_type(mesh, INTRAORAL_SCAN)` 先算開放邊緣數；數量為 0 時直接回傳 `False`，不再計算 PCA、平面與後續訊號。只有 P3「大型開放邊界」分支會讓 `intraoral_scan` 為 True，而沒有開放邊緣時 `large_open_boundary_score` 必為 0，所以結果不變。
-- 對外 API、回應格式、錯誤碼都不變。`classify-model` 端點與 `classify_dental_model()` 不受影響。
+- 對外 API、回應格式、錯誤碼都不變。`classify_dental_model()` 的判斷邏輯不變；`classify-model` 端點只有讀檔變快。
 
 不含：
 
@@ -27,15 +27,16 @@ Dental Model、Crown & Bridge、Splint、Surgical Guide 四種模式按「生成
 
 ### Modified Capabilities
 
-- `auto-process-performance`：新增三條 requirement——`confirm-model-type` 的 numpy 讀檔不得改變 mesh、讀檔與判斷不得佔住 agent 事件迴圈、`intraoral_scan` 無開放邊緣的提早回傳不得改變確認結果。既有 requirement 不修改。
+- `auto-process-performance`：新增三條 requirement——STL 讀檔的 numpy 路徑不得改變 mesh、讀檔與判斷不得佔住 agent 事件迴圈、`intraoral_scan` 無開放邊緣的提早回傳不得改變確認結果。既有 requirement 不修改。
 
 ## Impact
 
 | 受影響項目 | 類型 | 說明 |
 |---|---|---|
-| `agent/api_v2.py` | 程式 | `confirm_model_type` 端點：binary 走 numpy 讀檔，讀檔移到 `asyncio.to_thread` |
+| `agent/api_v2.py` | 程式 | `confirm_model_type` 端點：讀檔與判斷移到 `asyncio.to_thread` |
+| `agent/sla_operations.py` | 程式 | `load_trimesh`：binary STL 走 numpy 讀檔，其餘照舊 `trimesh.load`。影響所有呼叫者（`classify-model`、`auto-orient`、`ortho-process`、`generate-hex-grid`、`confirm-model-type`） |
 | `agent/model_classifier.py` | 程式 | `confirm_dental_model_type`：`intraoral_scan` 目標先算開放邊緣，為 0 時提早回傳 |
-| `agent/stl_io.py` | 程式 | 可能新增一個「讀 binary STL 並建 Trimesh」的小函式供端點使用；既有函式不改 |
+| `agent/stl_io.py` | 程式 | 新增 `load_binary_stl_mesh`（讀 binary STL 並建 Trimesh，不是 binary 時回傳 None），供 `load_trimesh` 使用；既有函式不改 |
 | `agent/tests/` | 測試 | numpy 讀法與 `load_trimesh` 等價（vertices／faces／face_normals）、ASCII 退回、提早回傳與完整判斷一致、事件迴圈不被佔住 |
 | 前端 | 無變更 | DS-Online 不需要改 |
 | 對外 API | 無變更 | 端點、回應、錯誤碼不變 |

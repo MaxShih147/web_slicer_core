@@ -36,3 +36,12 @@
 - [x] 5.5 把修改後數字填入前後比較頁（`auto-support-before-after.html` 的 `DATA`，發布到同一網址），並寫入本 change 的 `measurements.md`
 - [x] 5.6 `openspec validate intraoral-scan-confirm-perf --strict` 通過
 - [x] 5.7 在功能分支 commit（不 push、不開 PR），等使用者確認
+
+## 6. numpy 讀檔搬進共用 `load_trimesh`（D1 調整）
+
+- [x] 6.1 先寫測試（會失敗）：`load_trimesh` 讀 binary STL 時不呼叫 `trimesh.load`；mesh 與直接 `trimesh.load` 逐元素相同（封閉、開放、NaN／重複／退化、錯誤法向量）
+- [x] 6.2 先寫測試：ASCII、長度不符、面數 0 仍呼叫 `trimesh.load`
+- [x] 6.3 `stl_io.load_stl_mesh` 改為 `load_binary_stl_mesh`（不是 binary 時回傳 None），`load_trimesh` 先呼叫它；`confirm-model-type` 端點改回呼叫 `load_trimesh`
+- [x] 6.4 端點事件迴圈測試改成只替換 `load_trimesh`
+- [x] 6.5 跑完整 pytest，沒有新增失敗
+- [x] 6.6 用 13 個真實檔與 1M、5M 合成檔，比對 `load_trimesh` 與 `trimesh.load` 的 mesh 並計時

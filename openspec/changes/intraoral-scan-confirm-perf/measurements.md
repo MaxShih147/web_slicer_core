@@ -100,3 +100,18 @@
 
 - 真實檔的 HTTP 與前端 UI 全程：只量了 in-process。端點用的就是同一段讀檔＋判斷。
 - 大於百萬面的真實牙科檔：手邊沒有，只用合成檔 `TriangleStress_1M`／`5M` 量。
+
+## 6. numpy 讀檔搬進 `load_trimesh` 後（2026-11-29）
+
+- 改動：`load_trimesh` 內 binary STL 走 numpy，其餘照舊 `trimesh.load`。所有呼叫 `load_trimesh` 的端點都受益：`classify-model`、`auto-orient`、`ortho-process`、`generate-hex-grid`、`confirm-model-type`。
+- 方法：同一行程內對每個檔先跑 `trimesh.load`（舊）再跑 `load_trimesh`（新），比對 `vertices`、`faces`、`face_normals`。腳本：`load_eq_time.py`。
+- 結果：15 個檔（13 個真實檔＋ 1M、5M 合成檔）的 mesh 全部逐元素相同。
+
+| 檔案 | 面數 | 舊：`trimesh.load`（秒） | 新：`load_trimesh`（秒） |
+|---|---|---|---|
+| 真實檔（13 個） | 2.9 萬–54.5 萬 | 0.02–0.61 | 0.01–0.30 |
+| `TriangleStress_1M` | 972,248 | 1.16 | 0.64 |
+| `TriangleStress_5M` | 5,157,984 | 7.76 | 3.94 |
+
+- 讀檔時間約減半。下游計算吃到的 mesh 相同，所以 4 個端點的回應不變；這 4 個端點的全程時間沒有另外量。
+- `ortho-process` 與 `generate-hex-grid` 每次讀 2 個檔，大檔上省下的時間是讀 1 次的 2 倍。
