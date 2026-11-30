@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Union
 
 import struct
 
@@ -77,6 +77,149 @@ def notify_launcher_if_prusa_crashed(returncode: Optional[int]) -> None:
 # detected support points. See generate_supports().
 SUPPORT_DETECTION_LAYER_HEIGHT = 0.15
 
+# Time limit for the support-only engine run (generate_supports). Without one, an
+# engine that never finishes (e.g. its support clustering looping forever on a
+# zero Max Connector Length) holds the serialized engine queue for good. No other
+# CLI run has a limit.
+SUPPORT_GENERATION_TIMEOUT_SEC = 120
+
+# How long to wait for a killed engine to exit and close its pipes.
+_REAP_TIMEOUT_SEC = 10
+
+
+class EngineTimeoutError(Exception):
+    """The engine ran past its time limit and was killed by the agent."""
+
+    def __init__(self, timeout_sec: float):
+        super().__init__(f"engine killed after {timeout_sec:g}s timeout")
+        self.timeout_sec = timeout_sec
+
+# Support point interchange files, named next to their STL counterparts: the
+# caller's list lands in input/ beside support.stl, the engine's export lands in
+# output/ beside model_support.stl.
+SUPPORT_POINTS_FILENAME = "support_points.json"
+
+
+PRIOR_SUPPORTS_FILENAME = "prior_supports.json"
+
+
+def prior_supports_input_path(job_dir: Path) -> Path:
+    """Where a caller supplied prior pillar list is landed for the engine."""
+    return job_dir / "input" / PRIOR_SUPPORTS_FILENAME
+
+
+def write_prior_supports_input(
+    job_dir: Path,
+    pillars: Union[bytes, str, dict, list],
+) -> Path:
+    """
+    Land a caller supplied prior pillar list as input/prior_supports.json.
+
+    Passed through UNCHANGED, for the same reason the support point list is:
+    the engine owns every default, and a value invented here would be one the
+    caller never chose. See write_support_points_input.
+    """
+    path = prior_supports_input_path(job_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(pillars, bytes):
+        path.write_bytes(pillars)
+    elif isinstance(pillars, str):
+        path.write_text(pillars, encoding="utf-8")
+    else:
+        path.write_text(json.dumps(pillars), encoding="utf-8")
+    return path
+
+
+SUPPORT_PILLARS_FILENAME = "support_pillars.json"
+SUPPORT_TREE_FILENAME = "support_tree.json"
+PAD_STL_FILENAME = "model_pad.stl"
+
+
+def pad_output_path(job_dir: Path) -> Path:
+    """
+    Where the engine writes the pad on its own.
+
+    The support mesh export merges the pad into it, which is right for printing
+    and wrong for a caller drawing from the element list: a pad is an extruded
+    footprint, not pillars and bracing, so the tree has no way to carry it and
+    the caller would simply be missing it.
+    """
+    return job_dir / "output" / PAD_STL_FILENAME
+
+
+def support_tree_output_path(job_dir: Path) -> Path:
+    """
+    Where the engine writes the support as data rather than triangles.
+
+    Heads, pillars, junctions, pedestals and one record per bar of bracing -
+    everything the support mesh is built from, before it is built. A caller that
+    has this can draw the support itself, point at one bar and remove that bar,
+    none of which a single STL allows.
+    """
+    return job_dir / "output" / SUPPORT_TREE_FILENAME
+
+
+def support_pillars_output_path(job_dir: Path) -> Path:
+    """Where the engine writes the pillars a generation produced."""
+    return job_dir / "output" / SUPPORT_PILLARS_FILENAME
+
+
+BRACES_DIRNAME = "braces"
+
+
+def braces_output_dir(job_dir: Path) -> Path:
+    """Where the engine writes one STL per brace reaching a prior pillar."""
+    return job_dir / "output" / BRACES_DIRNAME
+
+
+def support_points_input_path(job_dir: Path) -> Path:
+    """Where a caller supplied support point list is landed for the engine."""
+    return job_dir / "input" / SUPPORT_POINTS_FILENAME
+
+
+def support_points_output_path(job_dir: Path) -> Path:
+    """Where the engine writes the support point list it computed."""
+    return job_dir / "output" / SUPPORT_POINTS_FILENAME
+
+
+def write_support_points_input(
+    job_dir: Path,
+    points: Union[bytes, str, dict, list],
+) -> Path:
+    """
+    Land a caller supplied support point list as input/support_points.json.
+
+    The content goes through UNCHANGED. The backend must not add a missing size
+    key, normalise a value, or fill in a default: an absent key means "fall back
+    to the global setting at build time", and performing that fallback is the
+    engine's job. Filling one in here would freeze a value the caller never
+    asked for, and the caller would have no way to tell the difference.
+
+    bytes and str are written as given. A already-parsed body is re-serialized,
+    which is unavoidable, but json.dumps writes exactly the keys that are there
+    and invents none.
+    """
+    path = support_points_input_path(job_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    if isinstance(points, bytes):
+        payload = points
+    elif isinstance(points, str):
+        payload = points.encode("utf-8")
+    elif isinstance(points, (dict, list)):
+        payload = json.dumps(points).encode("utf-8")
+    else:
+        # Anything else would serialize to a technically valid but meaningless
+        # document - None becomes "null", 5 becomes "5" - and the engine would
+        # report a confusing parse error from a file the backend wrote itself.
+        raise TypeError(
+            "support point list must be bytes, str, dict or list, not "
+            f"{type(points).__name__}"
+        )
+
+    path.write_bytes(payload)
+    return path
+
 # Locale forced to English (the C locale) whenever the engine CLI runs, so the
 # classifier's Step 1 validate() substring comparison stays reliable (design D5).
 # PrusaSlicer's validate() messages are wrapped in _u8L()/I18N::translate, which
@@ -110,6 +253,7 @@ def load_trimesh(path) -> "trimesh.Trimesh":
 class OperationType(str, Enum):
     """Available SLA operations."""
     GENERATE_SUPPORTS = "generate_supports"
+    EXPORT_SUPPORT_POINTS = "export_support_points"
     GENERATE_HOLLOW = "generate_hollow"
     SLICE = "slice"
     CUT = "cut"
@@ -128,6 +272,9 @@ class OperationResult:
     error_code: Optional[str] = None
     # Output paths
     support_mesh_path: Optional[Path] = None
+    # Support point list the engine wrote (--export-support-points). Mirrors
+    # support_mesh_path: set only when the file is actually on disk.
+    support_points_path: Optional[Path] = None
     hollow_mesh_path: Optional[Path] = None
     cut_upper_mesh_path: Optional[Path] = None
     cut_lower_mesh_path: Optional[Path] = None
@@ -147,6 +294,7 @@ class OperationResult:
             "job_id": self.job_id,
             "error": self.error,
             "support_mesh_path": str(self.support_mesh_path) if self.support_mesh_path else None,
+            "support_points_path": str(self.support_points_path) if self.support_points_path else None,
             "hollow_mesh_path": str(self.hollow_mesh_path) if self.hollow_mesh_path else None,
             "cut_upper_mesh_path": str(self.cut_upper_mesh_path) if self.cut_upper_mesh_path else None,
             "cut_lower_mesh_path": str(self.cut_lower_mesh_path) if self.cut_lower_mesh_path else None,
@@ -157,10 +305,21 @@ class OperationResult:
         }
 
 
+# Settings this side acts on and the engine has never heard of. Written into
+# the job's config.json like everything else, but kept out of the INI: the CLI
+# refuses an option it does not know, so one stray name fails the whole run.
+FRONTEND_ONLY_CONFIG_FIELDS = frozenset({
+    "support_avoid_guide_holes",
+    "support_guide_hole_margin",
+})
+
+
 def generate_config_ini(config: SLAConfig, output_path: Path) -> None:
     """Generate a PrusaSlicer INI config file from SLAConfig."""
     lines = ["# Generated SLA config"]
     for field_name, value in config.model_dump().items():
+        if field_name in FRONTEND_ONLY_CONFIG_FIELDS:
+            continue
         if isinstance(value, bool):
             lines.append(f"{field_name} = {1 if value else 0}")
         else:
@@ -174,10 +333,34 @@ def generate_config_ini(config: SLAConfig, output_path: Path) -> None:
         f.write("\n".join(lines) + "\n")
 
 
+async def _kill_and_reap(process) -> tuple[bytes, bytes]:
+    """Kill the engine and wait (bounded) for it to exit and close its pipes.
+
+    Returns whatever output was still in the pipes; what the cancelled first
+    communicate() had already read is lost, so this may be partial.
+    """
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass  # exited on its own between the timeout and the kill
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), _REAP_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        logger.error(
+            "Engine pid=%s did not exit within %ss of being killed",
+            process.pid,
+            _REAP_TIMEOUT_SEC,
+        )
+        return b"", b""
+    return stdout or b"", stderr or b""
+
+
 async def run_prusa_cli(
     cmd: List[str],
     stderr_file: Optional[Path] = None,
     stdout_file: Optional[Path] = None,
+    timeout_sec: Optional[float] = None,
 ) -> tuple[int, bytes, bytes]:
     """
     Run PrusaSlicer CLI command.
@@ -188,6 +371,10 @@ async def run_prusa_cli(
     the result MUST read both. Pass ``stdout_file`` / ``stderr_file`` to also
     persist the raw bytes to disk for debugging.
 
+    With ``timeout_sec`` the engine is killed once it runs past the limit: its
+    logs are still written (stderr gets a closing note) and EngineTimeoutError
+    is raised. A cancelled caller kills it too. Without it, the wait is unbounded.
+
     Returns:
         Tuple of (return_code, stdout, stderr)
     """
@@ -197,7 +384,25 @@ async def run_prusa_cli(
         stderr=asyncio.subprocess.PIPE,
         env=_english_locale_env(),  # pin English locale so validate() stays English (D5)
     )
-    stdout, stderr = await process.communicate()
+    if timeout_sec is None:
+        stdout, stderr = await process.communicate()
+    else:
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_sec)
+        except asyncio.TimeoutError:
+            stdout, stderr = await _kill_and_reap(process)
+            stderr += f"\n[agent] engine killed after {timeout_sec:g}s timeout\n".encode()
+            if stdout_file:
+                with open(stdout_file, "wb") as f:
+                    f.write(stdout)
+            if stderr_file:
+                with open(stderr_file, "wb") as f:
+                    f.write(stderr)
+            # We killed it; it did not crash. No notify_launcher_if_prusa_crashed.
+            raise EngineTimeoutError(timeout_sec)
+        except asyncio.CancelledError:
+            await _kill_and_reap(process)  # e.g. server shutdown: leave no engine behind
+            raise
 
     if stdout_file:
         with open(stdout_file, "wb") as f:
@@ -252,9 +457,19 @@ async def generate_supports(
     })
     generate_config_ini(detect_config, config_file)
 
+    # Clear the drill holes of a surgical guide before the points are used.
+    # Writes a filtered list to the caller-supplied-points path, which the
+    # command below already imports; does nothing at all for a model with no
+    # holes in it, and nothing if the setting is off.
+    keepout = await keep_supports_out_of_guide_holes(job_dir, config, input_file)
+    # The keep-out writes its own config.ini on the way (the points-only pass
+    # runs at the detection layer height), so this one is written again here -
+    # the run below has to load the config IT asked for.
+    generate_config_ini(detect_config, config_file)
+
     # Save config as JSON for reference
     with open(job_dir / "config.json", "w") as f:
-        json.dump(config.model_dump(), f, indent=2)
+        json.dump({**config.model_dump(), "guide_hole_keepout": keepout}, f, indent=2)
 
     # Build command - export only the support STL. Omitting --export-sla lets
     # the slicer take the support-only fast path: it stops after the pad step,
@@ -265,10 +480,53 @@ async def generate_supports(
         "--export-support-stl",
         "--output", str(output_file),
         "--load", str(config_file),
-        str(input_file),
     ]
 
-    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file, stdout_file)
+    # A caller supplied point list replaces automatic detection. Passed through
+    # untouched; the engine checks it against the model's fingerprint and
+    # refuses the whole run if it does not belong to this model.
+    #
+    # A guide's drill holes are cleared first, which writes a filtered list to
+    # that same place - so what follows does not need to know whether the list
+    # it is importing was the caller's, the engine's own, or either with the
+    # holes taken out of it.
+    import_points = support_points_input_path(job_dir)
+    if import_points.exists():
+        cmd.extend(["--import-support-points", str(import_points)])
+
+    # Additive generation: the pillars already on the plate. They are braced to
+    # and counted towards the new pillar's link budget, but never re-emitted, so
+    # the support mesh the caller already holds stays valid.
+    prior = prior_supports_input_path(job_dir)
+    if prior.exists():
+        cmd.extend(["--prior-supports", str(prior)])
+
+    # Always ask for the pillar list. It is what makes the NEXT generation able
+    # to brace to this one, and it costs a small JSON file.
+    pillars_out = support_pillars_output_path(job_dir)
+    pillars_out.parent.mkdir(parents=True, exist_ok=True)
+    cmd.extend(["--export-support-pillars", str(pillars_out)])
+
+    # The same support as data. Always asked for: it costs a small JSON file and
+    # it is the only form in which a caller can address one bar of bracing.
+    tree_out = support_tree_output_path(job_dir)
+    cmd.extend(["--export-support-tree", str(tree_out)])
+
+    # And the pad on its own, for the same caller: the tree cannot describe one.
+    cmd.extend(["--export-pad-stl", str(pad_output_path(job_dir))])
+
+    # Braces reaching prior pillars, one file each. Kept out of the support mesh
+    # so that removing such a pillar can take its brace with it, leaving the
+    # support the brace was grown with untouched.
+    braces_dir = braces_output_dir(job_dir)
+    braces_dir.mkdir(parents=True, exist_ok=True)
+    cmd.extend(["--export-brace-stls", str(braces_dir)])
+
+    cmd.append(str(input_file))
+
+    returncode, stdout, stderr = await run_prusa_cli(
+        cmd, stderr_file, stdout_file, timeout_sec=SUPPORT_GENERATION_TIMEOUT_SEC
+    )
 
     # Classify purely from the CLI text output — never the exit code. The fork's
     # validate() failures exit 0 (design D1), so returncode is not trusted here;
@@ -300,6 +558,181 @@ async def generate_supports(
         sl1_path=output_file if output_file.exists() else None,
         metadata={"config": config.model_dump()},
         classification=classification,
+    )
+
+
+async def keep_supports_out_of_guide_holes(
+    job_dir: Path,
+    config: SLAConfig,
+    input_file: Path,
+) -> Dict[str, Any]:
+    """Slide the support heads that sit on a guide's drill hole off it.
+
+    A hole has to stay clear for the drill, so no support HEAD may land on its
+    wall or on the rim where that wall meets the outside. A head that does is
+    moved along the surface to the nearest place that clears it, so the support
+    count holds - see move_points_off_holes for why deleting them was not good
+    enough. Nothing happens unless the setting is on and holes are
+    actually found, so a model that is not a guide pays nothing for this.
+
+    The list the engine would have used is asked for first (the points-only fast
+    path), filtered, and written where the generation reads a caller supplied
+    list from - so the generation itself is unchanged. A list the CALLER already
+    supplied is filtered in place instead: it is the list that will be used, and
+    hand-placed points in a drill hole are no more wanted than found ones.
+
+    Returns what was done, for the caller to log and for the job record.
+    """
+    report: Dict[str, Any] = {"applied": False}
+    if not getattr(config, "support_avoid_guide_holes", False):
+        return report
+
+    try:
+        import numpy as np
+
+        from .auto_orient_surg_guide import drill_cylinders_for_keepout
+        from .guide_hole_keepout import keepout_from_mesh, move_points_off_holes
+    except ImportError as exc:                      # pragma: no cover - env only
+        logger.warning("[%s] guide hole keep-out unavailable: %s", job_dir.name, exc)
+        return report
+
+    mesh = await asyncio.to_thread(load_trimesh, str(input_file))
+    vertices = np.asarray(mesh.vertices, dtype=np.float32)
+    faces = np.asarray(mesh.faces, dtype=np.uint32)
+
+    # EVERY hole, not the one the orientation settled on. The orientation path
+    # demands connection edges onto perpendicular walls as well, which a hole
+    # opening onto a slot can fail - on 王月境 I15,I16 stent.stl that left the
+    # second of two holes undetected and supports landing on its rim. See
+    # drill_cylinders_for_keepout for what it asks instead.
+    cylinders = await asyncio.to_thread(drill_cylinders_for_keepout, vertices, faces)
+    keepout = await asyncio.to_thread(
+        keepout_from_mesh,
+        vertices, faces, cylinders,
+        float(getattr(config, "support_guide_hole_margin", 0.5)),
+    )
+    if keepout is None:
+        # Not a guide, or no hole with a wall worth the name. Either way there
+        # is nothing to keep off, and no second engine run is spent.
+        report["holes"] = 0
+        return report
+    report["holes"] = len(cylinders)
+    report["hole_faces"] = keepout.face_count
+    report["margin"] = keepout.margin
+
+    supplied = support_points_input_path(job_dir)
+    if supplied.exists():
+        document = json.loads(supplied.read_text())
+    else:
+        result = await export_support_points(job_dir, config.model_copy(), input_file)
+        points_file = support_points_output_path(job_dir)
+        if not result.success or not points_file.exists():
+            logger.warning(
+                "[%s] guide hole keep-out skipped: the point list could not be read",
+                job_dir.name,
+            )
+            report["error"] = "point export failed"
+            return report
+        document = json.loads(points_file.read_text())
+
+    document, moved, dropped = await asyncio.to_thread(
+        move_points_off_holes, document, keepout
+    )
+    write_support_points_input(job_dir, document)
+    report.update(applied=True, moved=moved, dropped=dropped,
+                  kept=len(document.get("points") or []))
+    logger.info(
+        "[%s] guide hole keep-out: %d wall face(s) within %.2fmm, moved %d support "
+        "point(s), dropped %d with nowhere to go, kept %d",
+        job_dir.name, keepout.face_count, keepout.margin, moved, dropped, report["kept"],
+    )
+    return report
+
+
+async def export_support_points(
+    job_dir: Path,
+    config: SLAConfig,
+    input_file: Optional[Path] = None,
+) -> OperationResult:
+    """
+    Compute the support points and write them out as JSON, nothing else.
+
+    The engine stops right after the support point step: no support tree, no
+    pad, no slicing, no archive. That is the whole point of this operation -
+    the caller wants a list it can edit, not a mesh.
+
+    Args:
+        job_dir: Job directory containing input/output folders
+        config: SLA configuration (supports_enable is forced True)
+        input_file: Optional input STL path. Defaults to job_dir/input/model.stl
+
+    Returns:
+        OperationResult with support_points_path if the file was written
+    """
+    job_id = job_dir.name
+    input_file = input_file or (job_dir / "input" / "model.stl")
+    points_file = support_points_output_path(job_dir)
+    config_file = job_dir / "config.ini"
+    stderr_file = job_dir / "stderr_support_points.log"
+    stdout_file = job_dir / "stdout_support_points.log"
+
+    points_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Success is judged on this file existing, so a leftover from an earlier run
+    # would make a failed export look successful and hand the caller a list that
+    # describes a different model. Removed before the engine starts, not after
+    # it fails, so a crash mid-run cannot leave the stale file behind either.
+    points_file.unlink(missing_ok=True)
+
+    # Forced, not merely defaulted. With supports disabled the engine skips the
+    # support point step outright and would hand back an empty list with no
+    # error at all - the caller would see "zero points" and have no way to tell
+    # that apart from "this model needs none".
+    config.supports_enable = True
+
+    # Same reasoning as generate_supports: point detection runs off per-layer
+    # island analysis, not print resolution, and this path produces no sl1. A
+    # coarser slice height cuts the dominant cost without changing which points
+    # are found. The real slicing path still uses the configured height.
+    detect_config = config.model_copy(update={
+        "layer_height": SUPPORT_DETECTION_LAYER_HEIGHT,
+        "initial_layer_height": SUPPORT_DETECTION_LAYER_HEIGHT,
+    })
+    generate_config_ini(detect_config, config_file)
+
+    with open(job_dir / "config.json", "w") as f:
+        json.dump(config.model_dump(), f, indent=2)
+
+    # No --output and no other export action: --export-support-points alone is
+    # what puts the engine on the points-only fast path.
+    cmd = [
+        str(SLICER_ENGINE_CLI),
+        "--export-support-points", str(points_file),
+        "--load", str(config_file),
+        str(input_file),
+    ]
+
+    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file, stdout_file)
+
+    # Judged on the file, not the exit code: this fork exits 0 from several
+    # failing paths (design D1), so a successful exit proves nothing. Error
+    # attribution for this operation is added in a later step; for now the raw
+    # stderr travels back so nothing is lost.
+    if not points_file.exists():
+        return OperationResult(
+            success=False,
+            operation=OperationType.EXPORT_SUPPORT_POINTS,
+            job_id=job_id,
+            error=stderr.decode("utf-8", errors="replace").strip()
+            or "Support point export produced no file",
+        )
+
+    return OperationResult(
+        success=True,
+        operation=OperationType.EXPORT_SUPPORT_POINTS,
+        job_id=job_id,
+        support_points_path=points_file,
+        metadata={"config": config.model_dump()},
     )
 
 
@@ -450,11 +883,15 @@ async def generate_hollow(
         )
 
     if not hollow_stl.exists():
+        # merge-engine-result-classifiers Task 4.2: carry the engine's own
+        # stderr — the canned message below is only a fallback for the rare
+        # case where the engine printed nothing at all, not a guess at why.
+        detail = stderr.decode("utf-8", errors="replace").strip()
         return OperationResult(
             success=False,
             operation=OperationType.GENERATE_HOLLOW,
             job_id=job_id,
-            error="Hollow interior mesh was not generated.",
+            error=detail or "Hollow interior mesh was not generated.",
         )
 
     return OperationResult(
@@ -682,11 +1119,17 @@ async def cut_with_plane(
         )
 
     if not combined_stl.exists():
+        # merge-engine-result-classifiers Tasks 4.2/4.3: carry the engine's
+        # own stderr instead of guessing a cause. The previous canned message
+        # ("The cut height may be outside the model bounds") asserted a
+        # specific reason that may not be true; the fallback below only
+        # states what happened (no output file), not why.
+        detail = stderr.decode("utf-8", errors="replace").strip()
         return OperationResult(
             success=False,
             operation=OperationType.CUT,
             job_id=job_id,
-            error="Cut operation did not produce output file. The cut height may be outside the model bounds.",
+            error=detail or "Cut operation did not produce an output file.",
         )
 
     # Separate the combined STL into upper and lower parts
@@ -2311,6 +2754,143 @@ def generate_drain_holes(
     return merged
 
 
+def _hex_grid_vertical_ray_intersects_location(mesh, ray_origins, ray_directions, chunk_size=16384):
+    """
+    Drop-in replacement for `mesh.ray.intersects_location(ray_origins, ray_directions)`
+    specialized for generate_hex_grid()'s fixed +Z ray batch.
+
+    trimesh's default RayMeshIntersector (trimesh.ray.ray_triangle) does its
+    broad-phase by building a 3D r-tree over every triangle in the mesh
+    (`mesh.triangles_tree`) -- an O(n_faces) acceleration structure that is
+    rebuilt from scratch every time generate_hex_grid() runs (the caller
+    translates the mesh in Step 3, which invalidates trimesh's hash-based
+    cache), even though it is only ever queried once with a small, fixed set
+    of rays. Profiling showed this tree build dominates raycast time.
+
+    For a ray with direction exactly (0, 0, 1), trimesh's own r-tree query
+    box (see trimesh.ray.ray_triangle.ray_bounds) degenerates to
+    [cx-eps, cx+eps] x [cy-eps, cy+eps] x [mesh_zmin-eps, mesh_zmax+eps] --
+    the Z term always spans the whole mesh (it's derived from the tree's
+    global bounds, not the ray's own extent), so it can never exclude a
+    triangle. The only real filter is XY overlap. This function computes
+    that XY overlap directly with vectorized NumPy (chunked over triangles
+    to bound peak memory), which is mathematically a superset of what the
+    r-tree would return -> no false negatives versus the reference
+    implementation, at the cost of never needing to build the r-tree.
+
+    Narrow-phase (plane intersection, barycentric containment test, epsilon,
+    forward-distance check, multiple-hit duplicate dedup) is copied verbatim
+    from trimesh 4.11.1's `ray_triangle.ray_triangle_id()` /
+    `RayMeshIntersector.intersects_id()` so hit results are identical to the
+    reference implementation, not merely equivalent.
+
+    Falls back to `mesh.ray.intersects_location()` unchanged whenever the
+    rays aren't exactly [0, 0, 1] -- this is only a specialized path for the
+    fixed vertical-ray case generate_hex_grid() constructs, never a general
+    raycasting replacement.
+    """
+    import numpy as np
+    from trimesh import grouping, intersections, util
+    from trimesh import triangles as triangles_mod
+    from trimesh.constants import tol
+
+    ray_origins = np.asanyarray(ray_origins, dtype=np.float64)
+    ray_directions = np.asanyarray(ray_directions, dtype=np.float64)
+
+    if len(ray_directions) == 0 or not np.allclose(ray_directions, [0.0, 0.0, 1.0]):
+        # Not the fixed vertical-ray case this helper is specialized for.
+        return mesh.ray.intersects_location(ray_origins, ray_directions)
+
+    triangles = np.asanyarray(mesh.triangles, dtype=np.float64)
+    n_faces = len(triangles)
+    empty = (
+        np.empty((0, 3), dtype=np.float64),
+        np.array([], dtype=np.int64),
+        np.array([], dtype=np.int64),
+    )
+    if n_faces == 0:
+        return empty
+
+    # Matches the buffer_dist trimesh.ray.ray_triangle.ray_bounds() uses to
+    # pad its r-tree query box (never overridden by intersects_location()).
+    buffer_dist = 1e-5
+    ray_x = ray_origins[:, 0]
+    ray_y = ray_origins[:, 1]
+
+    # ---- broad-phase: vectorized XY bbox containment, chunked over triangles ----
+    tri_chunks = []
+    ray_chunks = []
+    for start in range(0, n_faces, chunk_size):
+        end = min(start + chunk_size, n_faces)
+        chunk = triangles[start:end]
+        xy_min = chunk[:, :, :2].min(axis=1)  # (c, 2)
+        xy_max = chunk[:, :, :2].max(axis=1)  # (c, 2)
+
+        in_x = (ray_x[None, :] >= (xy_min[:, 0:1] - buffer_dist)) & (
+            ray_x[None, :] <= (xy_max[:, 0:1] + buffer_dist)
+        )
+        in_y = (ray_y[None, :] >= (xy_min[:, 1:2] - buffer_dist)) & (
+            ray_y[None, :] <= (xy_max[:, 1:2] + buffer_dist)
+        )
+        local_tri, local_ray = np.nonzero(in_x & in_y)
+        if len(local_tri) == 0:
+            continue
+        tri_chunks.append(local_tri + start)
+        ray_chunks.append(local_ray)
+
+    if not tri_chunks:
+        return empty
+
+    index_tri_c = np.concatenate(tri_chunks)
+    index_ray_c = np.concatenate(ray_chunks)
+
+    # ---- narrow-phase: verbatim from trimesh.ray.ray_triangle.ray_triangle_id() ----
+    triangle_candidates = triangles[index_tri_c]
+    line_origins = ray_origins[index_ray_c]
+    line_directions = ray_directions[index_ray_c]
+
+    plane_origins = triangle_candidates[:, 0, :]
+    plane_normals = mesh.face_normals[index_tri_c]
+
+    location, valid = intersections.planes_lines(
+        plane_origins=plane_origins,
+        plane_normals=plane_normals,
+        line_origins=line_origins,
+        line_directions=line_directions,
+    )
+
+    if len(triangle_candidates) == 0 or not valid.any():
+        return empty
+
+    barycentric = triangles_mod.points_to_barycentric(triangle_candidates[valid], location)
+
+    hit = np.logical_and(
+        (barycentric > -tol.zero).all(axis=1), (barycentric < (1 + tol.zero)).all(axis=1)
+    )
+
+    index_tri = index_tri_c[valid][hit]
+    index_ray = index_ray_c[valid][hit]
+    location = location[hit]
+
+    # only return points that are forward from the origin
+    vector = location - ray_origins[index_ray]
+    distance = util.diagonal_dot(vector, ray_directions[index_ray])
+    forward = distance > -1e-6
+
+    index_tri = index_tri[forward]
+    index_ray = index_ray[forward]
+    location = location[forward]
+
+    # generate_hex_grid() always wants multiple_hits=True semantics (it takes
+    # the max Z among all hits), so there is no first-hit-only branch here.
+
+    # ---- verbatim from RayMeshIntersector.intersects_id(return_locations=True) ----
+    if len(index_tri) == 0:
+        return location, index_ray, index_tri
+    unique = grouping.unique_rows(np.column_stack((location, index_ray)))[0]
+    return location[unique], index_ray[unique], index_tri[unique]
+
+
 def generate_hex_grid(
     radius: float = 5.0,
     fallback_height: float = 20.0,
@@ -2391,7 +2971,7 @@ def generate_hex_grid(
     if has_hollow and ray_origins_list:
         ray_origins = np.array(ray_origins_list, dtype=np.float64)
         ray_dirs = np.tile([0.0, 0.0, 1.0], (len(ray_origins_list), 1))
-        locations, index_ray, _ = hollow_mesh.ray.intersects_location(ray_origins, ray_dirs)
+        locations, index_ray, _ = _hex_grid_vertical_ray_intersects_location(hollow_mesh, ray_origins, ray_dirs)
 
         # Group hit Z values by ray index
         for i, (row, col, cx, cy) in enumerate(ray_cells):

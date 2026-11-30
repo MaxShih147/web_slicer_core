@@ -68,6 +68,14 @@ def point_in_polygon_2d(poly: np.ndarray, px: float, py: float) -> bool:
     """
     Test if a point is inside a 2D polygon using ray casting.
 
+    Vectorized over polygon edges (NumPy elementwise ops replace the
+    per-edge Python loop) -- same parity-toggle ray-casting test as before,
+    evaluated for all edges at once. Each edge's crossing condition and
+    x-intercept are computed independently of every other edge, so this is
+    a mathematically exact reformulation (sequential XOR-toggle == parity of
+    the true-count) with no floating-point reordering relative to the
+    scalar version.
+
     Args:
         poly: Nx2 numpy array of 2D points
         px, py: Test point coordinates
@@ -75,16 +83,19 @@ def point_in_polygon_2d(poly: np.ndarray, px: float, py: float) -> bool:
     Returns:
         True if point is inside
     """
-    n = len(poly)
-    inside = False
-    j = n - 1
-    for i in range(n):
-        xi, yi = poly[i]
-        xj, yj = poly[j]
-        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi):
-            inside = not inside
-        j = i
-    return inside
+    x = poly[:, 0]
+    y = poly[:, 1]
+    xj = np.roll(x, 1)
+    yj = np.roll(y, 1)
+    crosses = (y > py) != (yj > py)
+    # crosses[i] True implies y[i] != yj[i] (same value can't straddle py on
+    # both sides), so the divisor below is never 0 where it's actually used;
+    # substitute a dummy 1.0 divisor elsewhere so no edge -- horizontal or
+    # otherwise -- ever hits an actual 0/0 division.
+    denom = np.where(crosses, yj - y, 1.0)
+    xints = (xj - x) * (py - y) / denom + x
+    hits = crosses & (px < xints)
+    return bool(np.count_nonzero(hits) % 2)
 
 
 def ray_seg_intersect_2d(
@@ -115,21 +126,102 @@ def ray_seg_intersect_2d(
     return None
 
 
+def _ray_polygon_nearest_hit_t(
+    ox: float, oy: float, dx: float, dy: float,
+    ax: np.ndarray, ay: np.ndarray, ex: np.ndarray, ey: np.ndarray,
+) -> Optional[float]:
+    """
+    Vectorized nearest-hit search over a fixed polygon's edges for a single
+    ray -- replaces the per-edge Python loop in evaluate_sample_idx()
+    (inside generate_side_wall_drains()) that called ray_seg_intersect_2d()
+    once per edge and kept the caller-side "t > 0.01 and t < best_t"
+    running minimum. ray_seg_intersect_2d() itself is unchanged.
+
+    ax, ay, ex, ey: precomputed per-edge arrays -- edge start coordinates
+    and edge vectors (b - a), where b is the next polygon point (wrapping
+    from the last point back to the first). Built once per
+    generate_side_wall_drains() call and reused across every
+    evaluate_sample_idx() call in that call, since the polygon itself never
+    changes within one generate_side_wall_drains() call.
+
+    Same qualifying conditions as ray_seg_intersect_2d() plus its caller:
+    abs(denom) >= 1e-12, inclusive 0 <= u <= 1, and t > 0.01 (which
+    subsumes ray_seg_intersect_2d()'s own t >= 0 check, since 0.01 > 0).
+    Returns the smallest qualifying t, or None if no edge qualifies. Ties
+    in t select the same value regardless of which edge produced it, since
+    only the winning t -- not an edge index -- is ever retained by the
+    caller, exactly mirroring what the scalar loop's "best_t" accumulator
+    recorded.
+    """
+    denom = dx * ey - dy * ex
+    valid = np.abs(denom) >= 1e-12
+    # valid=False entries (parallel, collinear, or zero-length edges) never
+    # contribute -- masked out via `hit` below -- so substitute a dummy 1.0
+    # divisor there rather than dividing by the real (possibly zero) denom.
+    safe_denom = np.where(valid, denom, 1.0)
+    dax = ax - ox
+    day = ay - oy
+    t = (dax * ey - day * ex) / safe_denom
+    u = (dax * dy - day * dx) / safe_denom
+    hit = valid & (u >= 0) & (u <= 1) & (t > 0.01)
+    if not np.any(hit):
+        return None
+    return float(np.min(np.where(hit, t, np.inf)))
+
+
 # =============================================================================
 # Mesh Slicing (ported from drillService.js sliceMeshAtZ_World)
 # =============================================================================
 
-def slice_mesh_at_z(mesh: trimesh.Trimesh, z_world: float, eps: float = 1e-3) -> List[np.ndarray]:
+def compute_face_z_bounds(mesh: trimesh.Trimesh) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Compute per-face Z min/max directly from mesh.vertices/mesh.faces.
+
+    Uses Z-only arrays rather than mesh.triangles to avoid materialising the
+    full (F, 3, 3) triangle array, and preserves the mesh's native Z dtype
+    (no float32 downcast).
+
+    Returns:
+        (face_z_min, face_z_max), each shape (F,)
+    """
+    vertex_z = np.asarray(mesh.vertices[:, 2])
+    faces = np.asarray(mesh.faces)
+
+    face_z_min = vertex_z[faces[:, 0]].copy()
+    np.minimum(face_z_min, vertex_z[faces[:, 1]], out=face_z_min)
+    np.minimum(face_z_min, vertex_z[faces[:, 2]], out=face_z_min)
+
+    face_z_max = vertex_z[faces[:, 0]].copy()
+    np.maximum(face_z_max, vertex_z[faces[:, 1]], out=face_z_max)
+    np.maximum(face_z_max, vertex_z[faces[:, 2]], out=face_z_max)
+
+    return face_z_min, face_z_max
+
+
+def slice_mesh_at_z(
+    mesh: trimesh.Trimesh,
+    z_world: float,
+    eps: float = 1e-3,
+    face_z_bounds: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+) -> List[np.ndarray]:
     """
     Slice a mesh at a world-space Z plane, returning 2D polyline loops.
 
-    Iterates all triangles, finds edge-plane intersections at Z level,
-    chains segments into closed loops via spatial hashing.
+    A per-face Z min/max broad-phase filter first narrows the face loop down
+    to only faces whose Z range straddles z_world (a face outside that range
+    cannot contain any d0*d1<0 edge crossing, so this filter is exact, not
+    an approximation). The remaining scalar edge/intersection loop and the
+    spatial-hash loop-chaining below are unchanged.
 
     Args:
         mesh: trimesh.Trimesh to slice
         z_world: Z plane in world coordinates
         eps: Endpoint merge tolerance (mm)
+        face_z_bounds: Optional pre-computed (face_z_min, face_z_max) from
+            compute_face_z_bounds(mesh), reused across repeated slices of the
+            same mesh (e.g. the outer-shell retry lifts). If omitted, computed
+            internally from the mesh as passed in -- never cached beyond this
+            call, so a mutated mesh always gets fresh bounds.
 
     Returns:
         List of Nx2 numpy arrays (closed 2D polyline loops)
@@ -138,7 +230,17 @@ def slice_mesh_at_z(mesh: trimesh.Trimesh, z_world: float, eps: float = 1e-3) ->
     faces = mesh.faces
     segments = []
 
-    for face in faces:
+    if face_z_bounds is not None:
+        face_z_min, face_z_max = face_z_bounds
+    else:
+        face_z_min, face_z_max = compute_face_z_bounds(mesh)
+
+    candidate_face_ids = np.flatnonzero(
+        (face_z_min < z_world) & (face_z_max > z_world)
+    )
+
+    for face_id in candidate_face_ids:
+        face = faces[face_id]
         v0, v1, v2 = vertices[face[0]], vertices[face[1]], vertices[face[2]]
         pts = []
         for p0, p1 in [(v0, v1), (v1, v2), (v2, v0)]:
@@ -285,18 +387,27 @@ def generate_side_wall_drains(
 
     z_drain = bottom_z
 
-    # Slice both meshes
+    # Slice the inner shell first. It's only ever sliced at one Z level, so
+    # there's no retry to reuse bounds across -- slice_mesh_at_z() builds
+    # and holds its own face_z_bounds internally for this one call, and they
+    # go out of scope as soon as it returns.
     inner_loops = slice_mesh_at_z(inner_shell, z_drain)
+
+    # Outer shell bounds are computed once here (not cached on the mesh
+    # object or globally, so a mutated mesh never sees stale bounds) and
+    # reused across the retry lifts below, since none of those retries
+    # change outer_shell itself.
+    outer_face_z_bounds = compute_face_z_bounds(outer_shell)
 
     outer_slice_lift = 1.0
     z_outer_slice = z_drain + outer_slice_lift
-    outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice)
+    outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice, face_z_bounds=outer_face_z_bounds)
     if len(outer_loops) == 0:
         z_outer_slice = z_drain + 0.5
-        outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice)
+        outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice, face_z_bounds=outer_face_z_bounds)
     if len(outer_loops) == 0:
         z_outer_slice = z_drain + 2.0
-        outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice)
+        outer_loops = slice_mesh_at_z(outer_shell, z_outer_slice, face_z_bounds=outer_face_z_bounds)
 
     if len(outer_loops) == 0 or len(inner_loops) == 0:
         logger.warning(
@@ -308,6 +419,19 @@ def generate_side_wall_drains(
     # Pick largest loop by absolute area
     outer_poly = max(outer_loops, key=lambda lp: abs(poly_area_2d(lp)))
     inner_poly = max(inner_loops, key=lambda lp: abs(poly_area_2d(lp)))
+
+    # Precompute inner_poly edge arrays once for this call (inner_poly is
+    # fixed for the remainder of generate_side_wall_drains()), so the ray
+    # search inside evaluate_sample_idx() below does a single NumPy pass
+    # per candidate instead of a per-edge Python loop. inner_b wraps the
+    # last polygon point back to the first, matching the scalar loop's
+    # `j = (i + 1) % len(inner_poly)`.
+    inner_ax = inner_poly[:, 0]
+    inner_ay = inner_poly[:, 1]
+    inner_bx = np.roll(inner_ax, -1)
+    inner_by = np.roll(inner_ay, -1)
+    inner_ex = inner_bx - inner_ax
+    inner_ey = inner_by - inner_ay
 
     # Resample outer_poly at uniform arc length
     N_SAMPLES = 360
@@ -368,17 +492,10 @@ def generate_side_wall_drains(
             nx = -nx
             ny = -ny
         # Ray to inner wall
-        best_t = float('inf')
-        for i in range(len(inner_poly)):
-            j = (i + 1) % len(inner_poly)
-            t = ray_seg_intersect_2d(
-                sx, sy, nx, ny,
-                inner_poly[i][0], inner_poly[i][1],
-                inner_poly[j][0], inner_poly[j][1],
-            )
-            if t is not None and t > 0.01 and t < best_t:
-                best_t = t
-        if best_t == float('inf'):
+        best_t = _ray_polygon_nearest_hit_t(
+            sx, sy, nx, ny, inner_ax, inner_ay, inner_ex, inner_ey,
+        )
+        if best_t is None:
             return None
         if best_t < 0.6 * T or best_t > 3.0 * T:
             return None
@@ -571,8 +688,8 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
     stats["merged_verts"] = before - len(mesh.vertices)
 
     edges_sorted = mesh.edges_sorted
-    ue, c = np.unique(edges_sorted, axis=0, return_counts=True)
-    bd_verts = np.unique(ue[c == 1])
+    boundary_idx = trimesh.grouping.group_rows(edges_sorted, require_count=1)
+    bd_verts = np.unique(edges_sorted[boundary_idx])
     if len(bd_verts) > 0:
         pos = mesh.vertices[bd_verts]
         pairs = cKDTree(pos).query_pairs(r=weld_tol)
@@ -634,7 +751,7 @@ _U_ARCH_MIN_VALID_SECTIONS = 2
 _U_ARCH_MIN_MATCHING_SECTIONS = 2
 
 
-def _is_u_arch_from_low_sections(input_path: Path) -> bool:
+def _is_u_arch_from_low_sections(mesh: "trimesh.Trimesh") -> bool:
     """Return True if the mesh appears to be a U-arch dental model.
 
     Slices at three low normalised Z heights and computes
@@ -644,11 +761,14 @@ def _is_u_arch_from_low_sections(input_path: Path) -> bool:
 
     Fails safe: any exception returns False so the pipeline continues to the
     normal hollow path.
+
+    mesh is only read here (bounds/section), never mutated, so the caller's
+    instance is safe to reuse afterwards (see run_ortho_pipeline Step 3).
     """
     try:
         from scipy.spatial import ConvexHull as _ConvexHull
 
-        m = load_trimesh(input_path)
+        m = mesh
         bb = m.bounds
         z_min = float(bb[0][2])
         height = float(bb[1][2]) - z_min
@@ -773,8 +893,12 @@ async def run_ortho_pipeline(
         logger.info(f"[ortho_pipeline:{job_id}] Pre-clean: {clean_stats}")
         input_path = cleaned_path
 
+        # ===== Load cleaned input once, reused for U-arch classification and =====
+        # ===== Step 3/6/10 below (see openspec Task 2: cleaned mesh reuse)   =====
+        input_mesh = load_trimesh(input_path)
+
         # ===== Pre-hollow model type classification =====
-        if _is_u_arch_from_low_sections(input_path):
+        if _is_u_arch_from_low_sections(input_mesh):
             _complete_as_no_hollow(
                 job_id, job_dir, input_path, output_dir, status_data, total_steps,
                 reason="Pre-hollow: U-arch detected, skipping hollow processing",
@@ -951,7 +1075,14 @@ async def run_ortho_pipeline(
         _hollow_fits = False
         _skip_reasons: list[str] = []
         try:
-            _components = hollow_mesh.split(only_watertight=False)
+            # repair=False: this block only reads component .vertices/.bounds
+            # (width/radial checks) and .faces length (100-face significance
+            # gate). trimesh's default repair=True runs fill_holes() on every
+            # component before we ever look at it, which only patches
+            # single-triangle/quad boundary holes using existing vertices
+            # (no new vertices), so it cannot change the geometry we inspect
+            # here — it only costs time.
+            _components = hollow_mesh.split(only_watertight=False, repair=False)
             _significant = [c for c in _components if len(c.faces) >= 100]
             if not _significant:
                 logger.warning(
@@ -1034,7 +1165,7 @@ async def run_ortho_pipeline(
         _update_progress(job_id, 3, total_steps, "Aligning hollow to input model...", status_data)
         logger.info(f"[ortho_pipeline:{job_id}] Step 3: Aligning hollow")
 
-        input_mesh = load_trimesh(input_path)
+        # input_mesh already loaded above (shared with U-arch classification).
         input_center = (input_mesh.bounds[0] + input_mesh.bounds[1]) / 2
         hollow_mesh.apply_translation(input_center)
 

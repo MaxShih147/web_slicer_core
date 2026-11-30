@@ -11,15 +11,24 @@ import subprocess
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional, Sequence
 
+from . import profiling
 from .config import JOBS_DIR, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
 from .engine_job_queue import serialized_engine_job
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
 from .preview_scale import preview_scale_for
 from .prz_encoder import _compute_print_time, sl1_layer_names
-from .sla_operations import generate_config_ini, notify_launcher_if_prusa_crashed, _english_locale_env
+from .sla_operations import (
+    EngineTimeoutError,
+    generate_config_ini,
+    notify_launcher_if_prusa_crashed,
+    support_points_input_path,
+    support_points_output_path,
+    _english_locale_env,
+)
 from .slicing_classifier import classify_slice_result
 
 logger = logging.getLogger(__name__)
@@ -262,6 +271,8 @@ def read_job_status(job_id: str) -> dict:
         }
     data.setdefault("error_code", None)
     data.setdefault("support_outcome", None)
+    data.setdefault("error_fields", None)
+    data.setdefault("error_values", None)
     return data
 
 
@@ -271,6 +282,8 @@ def write_job_status(
     error: Optional[str] = None,
     error_code: Optional[str] = None,
     support_outcome: Optional[str] = None,
+    error_fields: Optional[Sequence[str]] = None,
+    error_values: Optional[Dict[str, float]] = None,
     layer_count: Optional[int] = None,
     estimated_print_time: Optional[float] = None,
     resin_volume_ml: Optional[float] = None,
@@ -284,6 +297,8 @@ def write_job_status(
     ``support_outcome`` carries a neutral marker (e.g. ``SUPPORT_NOT_NEEDED``)
     on a COMPLETED job. Both are optional and absent from older status.json
     files, which readers treat as "no specific code" / "no neutral outcome".
+    ``error_fields`` / ``error_values`` are the engine's own report for
+    ``error_code`` (engine-error-code-table Task 8.2), None when it made none.
     """
     status_file = get_job_status_file(job_id)
     data = {
@@ -291,6 +306,8 @@ def write_job_status(
         "error": error,
         "error_code": error_code,
         "support_outcome": support_outcome,
+        "error_fields": list(error_fields) if error_fields is not None else None,
+        "error_values": error_values,
         "layer_count": layer_count,
         "estimated_print_time": estimated_print_time,
         "resin_volume_ml": resin_volume_ml,
@@ -357,28 +374,54 @@ _STDERR_CHUNK_SIZE = 65536
 
 
 async def _drain_stdout_progress(
-    stream, job_id: str
+    stream,
+    job_id: str,
+    *,
+    on_stage: Optional[Callable[[str, float], None]] = None,
 ) -> tuple[Optional[float], bytes]:
-    """逐行讀 stdout，把進度事件寫進 job_progress，並回傳原始 bytes。
+    """逐行讀 stdout，把進度事件寫進 job_progress，並累積完整的原始 bytes。
 
     stdout 的進度行很短，行導向讀取安全；解析失敗的行靜默忽略——畸形的一行
     絕不能中斷切片。非進度行仍必須保留：``classify_slice_result`` 的 F-17
     （MODEL_OUT_OF_BOUNDS）寫在 stdout 上，不是進度列。
 
-    回傳 ``(finalizing_at, stdout)``：``finalizing_at`` 是引擎回報運算完成
-    （``STAGE_FINALIZING``）當下的 :func:`time.monotonic` 時間點，供呼叫端
-    量測封存尾段；該行未出現時為 ``None``。取第一次出現的時間，且用
-    monotonic 而非 wall clock，不受系統時間調整影響。
+    回傳 ``(finalizing_at, stdout_bytes)``：
+
+    順序刻意與 origin/fix/slicing-stdout-nameerror、origin/release/v1.0.5 上的
+    同一份修復一致。兩種順序的行數與結構完全相同，合併時未必會被標成衝突；
+    一旦挑錯邊，``stdout`` 會拿到 float 而 ``finalizing_at`` 會拿到 bytes，
+    分類器將以浮點數做字串比對。統一順序是唯一能讓這種錯誤無法成立的作法。
+
+    ``stdout_bytes`` 是**未經修改**的完整 stdout。串流化之前這裡是
+    ``process.communicate()``，它同時回傳兩條串流；改成串流讀取時 stdout 只被
+    用來解析進度、沒有留存，於是 :func:`classify_slice_result` 的
+    ``stdout=stdout`` 失去綁定並拋 ``NameError``，讓每一次切片都在分類前爆掉。
+    累積原始行即是還原 ``communicate()`` 當時的語意——分類器需要它，因為
+    「model out of bounds」與支撐點指紋不符等標記是印在 stdout 上的。
+
+    記憶體用量與串流化之前相同：``communicate()`` 本來就整包留在記憶體裡。
+
+    ``finalizing_at`` 是引擎回報運算完成（``STAGE_FINALIZING``）當下的
+    :func:`time.monotonic` 時間點，供呼叫端量測封存尾段；該行未出現時為
+    ``None``。取第一次出現的時間，且用 monotonic 而非 wall clock，不受系統時間
+    調整影響。
+
+    ``on_stage``（add-slice-pipeline-profiling）：量測用旁路。階段識別碼改變時，
+    在 ``set_job_progress`` 之後以 ``(stage, time.perf_counter())`` 呼叫；
+    回呼拋出的例外一律吞掉，不影響進度寫入與回傳值。預設 ``None`` 時行為不變。
     """
     finalizing_at: Optional[float] = None
-    chunks: list[bytes] = []
+    captured: list[bytes] = []
+    last_stage: Optional[str] = None
 
     while True:
         raw = await stream.readline()
         if not raw:
             break
 
-        chunks.append(raw)
+        # 先留存再解析：無法解析為進度事件的行（引擎的一般 log、錯誤標記）
+        # 正是分類器要看的內容，絕不能因為 continue 而漏掉。
+        captured.append(raw)
 
         event = parse_progress_event(raw.decode("utf-8", errors="replace"))
         if event is None:
@@ -390,7 +433,14 @@ async def _drain_stdout_progress(
 
         set_job_progress(job_id, percent, stage)
 
-    return finalizing_at, b"".join(chunks)
+        if on_stage is not None and stage != last_stage:
+            last_stage = stage
+            try:
+                on_stage(stage, time.perf_counter())
+            except Exception:
+                logger.debug("on_stage callback failed for job %s", job_id, exc_info=True)
+
+    return finalizing_at, b"".join(captured)
 
 
 async def _drain_stderr(stream) -> bytes:
@@ -406,6 +456,40 @@ async def _drain_stderr(stream) -> bytes:
         chunks.append(chunk)
 
     return b"".join(chunks)
+
+
+# --- 切片管線量測旁路（add-slice-pipeline-profiling） -------------------------
+# 只量測、不改行為：旗標關閉時不傳 on_stage，profiling 各函式本身也是空操作；
+# 旗標開啟時任何量測失敗都只記 debug log，絕不影響切片結果。
+
+# 階段切換時額外打的邊界點；只取第一次出現，與 finalizing_at 的取法一致。
+_PROFILE_STAGE_MARKS = {
+    STAGE_FINALIZING: "engine-finalizing",
+    STAGE_ARCHIVED: "engine-archived",
+}
+
+
+def _profile(fn, *args) -> None:
+    try:
+        fn(*args)
+    except Exception:
+        logger.debug("profiling call %s failed", getattr(fn, "__name__", fn), exc_info=True)
+
+
+def _profile_stage_hook(job_id: str) -> Optional[Callable[[str, float], None]]:
+    """給 ``_drain_stdout_progress`` 的 ``on_stage``；旗標關閉時回傳 ``None``。"""
+    if not profiling.is_enabled():
+        return None
+    marked: set[str] = set()
+
+    def on_stage(stage: str, t: float) -> None:
+        profiling.record_stage(job_id, stage, t)
+        for name in ("engine-first-stage", _PROFILE_STAGE_MARKS.get(stage)):
+            if name is not None and name not in marked:
+                marked.add(name)
+                profiling.mark(job_id, name, t)
+
+    return on_stage
 
 
 @serialized_engine_job
@@ -424,9 +508,20 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
     # is written with supports_enable=0 / pad_enable=0.
     import_support_file = job_dir / "input" / "support.stl"
     import_support = import_support_file.exists()
+
+    # Caller supplied support points, landed verbatim by the API layer.
+    import_support_points_file = support_points_input_path(job_dir)
+    import_support_points = import_support_points_file.exists()
     if import_support and config is not None:
-        config.supports_enable = False
-        config.pad_enable = False
+        # add-support-param-validation Task 6.2: reset EVERY support_*/pad_*
+        # field to its backend default, not just the two enable switches. The
+        # engine ignores all of them in this mode (design.md D2), but leaving
+        # the user's values in config.ini/config.json otherwise looks like
+        # live state a future reader could reasonably trust.
+        _defaults = SLAConfig()
+        for _field_name in SLAConfig.model_fields:
+            if _field_name.startswith("support_") or _field_name.startswith("pad_"):
+                setattr(config, _field_name, getattr(_defaults, _field_name))
 
     # Check if supports are enabled
     supports_enabled = config.supports_enable if config else False
@@ -482,6 +577,21 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         if import_support:
             cmd.extend(["--import-support-stl", str(import_support_file)])
 
+        # A caller supplied support point list replaces automatic detection.
+        # Mutually exclusive with --import-support-stl - the engine refuses the
+        # run if both are given - and meaningless alongside it anyway, since an
+        # imported mesh forces supports_enable off. The API layer rejects the
+        # combination up front; this is the second line of defence.
+        if import_support_points and not import_support:
+            cmd.extend(["--import-support-points", str(import_support_points_file)])
+        elif import_support_points and import_support:
+            logger.warning(
+                "Job %s supplied both a support mesh and a support point list; "
+                "the point list is ignored because the imported mesh replaces "
+                "the whole support track.",
+                job_id,
+            )
+
         cmd.append(str(input_file))
 
         # [layer-rle] Emit layers as PRZ-compatible RLE (not PNG) so the PRZ
@@ -491,6 +601,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         # PNG-expecting fallback.
         slice_env = {**_english_locale_env(), "SLA_LAYER_RLE": "1"}
 
+        _profile(profiling.mark, job_id, "engine-spawn")
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -501,10 +612,15 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         # 兩個串流並行 drain（design D2）。只讀 stdout 會在 stderr 管線緩衝區
         # 填滿時死鎖；務必兩條 task 同時跑完再 wait() 收退出碼。
         (finalizing_at, stdout), stderr = await asyncio.gather(
-            _drain_stdout_progress(process.stdout, job_id),
+            _drain_stdout_progress(
+                process.stdout, job_id, on_stage=_profile_stage_hook(job_id)
+            ),
             _drain_stderr(process.stderr),
         )
         await process.wait()
+        _profile(profiling.mark, job_id, "engine-exited")
+        _profile(profiling.measure, job_id, "engine-startup", "engine-spawn", "engine-first-stage")
+        _profile(profiling.measure, job_id, "archive-tail", "engine-finalizing", "engine-archived")
 
         # 封存尾段耗時：引擎自報 100% 之後仍要寫出 .sl1 與 preview 封存檔，這段
         # 期間完全沒有進度事件。前端需要這個數字才能合理配置該段的進度條寬度
@@ -537,6 +653,8 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                 JobStatus.FAILED,
                 error=failure.error,
                 error_code=failure.error_code,
+                error_fields=failure.fields,
+                error_values=failure.values,
             )
             return
 
@@ -562,6 +680,9 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         if EXPORT_PROJECT_3MF:
             await export_project_3mf(job_id, input_file, job_dir / "output")
 
+        _profile(profiling.mark, job_id, "post-process-end")
+        _profile(profiling.measure, job_id, "post-process", "engine-exited", "post-process-end")
+
         write_job_status(
             job_id,
             JobStatus.COMPLETED,
@@ -570,6 +691,9 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
             resin_volume_ml=resin_volume_ml,
             has_support_mesh=has_support_mesh,
         )
+        # since-complete（design D1）以此為起點。
+        _profile(profiling.mark, job_id, "completed")
+        _profile(profiling.write_profile_json, job_id, job_dir)
 
     except Exception as e:
         write_job_status(job_id, JobStatus.FAILED, error=str(e))
@@ -725,6 +849,8 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
                     JobStatus.FAILED,
                     error=result.error,
                     error_code=classification.error_code,
+                    error_fields=classification.fields,
+                    error_values=classification.values,
                 )
             else:
                 write_job_status(
@@ -746,8 +872,81 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
         else:
             write_job_status(job_id, JobStatus.FAILED, error=result.error)
 
+    except EngineTimeoutError as e:
+        # The engine was killed for running too long. Leaving this function is
+        # what frees the engine queue for the next job.
+        write_job_status(
+            job_id,
+            JobStatus.FAILED,
+            error=(
+                "Support generation timed out: the engine was killed after "
+                f"{e.timeout_sec:g} seconds"
+            ),
+            error_code="SUPPORT_GENERATION_FAILED",
+        )
     except Exception as e:
         write_job_status(job_id, JobStatus.FAILED, error=str(e))
+
+
+@serialized_engine_job
+async def run_support_points_export(job_id: str, config: Optional[SLAConfig] = None):
+    """
+    Compute the support points and write them out as JSON, nothing else.
+
+    Runs through the same serialized engine queue as every other engine job.
+    Unlike run_support_generation this produces no mesh, so whatever
+    has_support_mesh already said is carried through untouched; the result of
+    this operation is the file, and its presence is what the getter below
+    reports.
+    """
+    from .sla_operations import export_support_points
+
+    job_dir = get_job_dir(job_id)
+
+    # write_job_status rewrites status.json wholesale, defaulting every field it
+    # is not handed - including the PROCESSING write two lines down. Exporting a
+    # point list says nothing about the support mesh, so the existing flag is
+    # read FIRST and carried across; otherwise a job that generated supports and
+    # then exported points would report hasSupportMesh:false with the mesh still
+    # sitting on disk.
+    had_support_mesh = bool(read_job_status(job_id).get("has_support_mesh"))
+
+    write_job_status(job_id, JobStatus.PROCESSING, has_support_mesh=had_support_mesh)
+
+    try:
+        if config is None:
+            config = SLAConfig(supports_enable=True)
+
+        result = await export_support_points(job_dir, config)
+
+        if result.success:
+            write_job_status(
+                job_id,
+                JobStatus.COMPLETED,
+                layer_count=0,
+                has_support_mesh=had_support_mesh,
+            )
+        else:
+            write_job_status(
+                job_id,
+                JobStatus.FAILED,
+                error=result.error,
+                has_support_mesh=had_support_mesh,
+            )
+
+    except Exception as e:
+        write_job_status(
+            job_id,
+            JobStatus.FAILED,
+            error=str(e),
+            has_support_mesh=had_support_mesh,
+        )
+
+
+def get_support_points_path(job_id: str) -> Optional[Path]:
+    """Path to the support point list the engine wrote, or None."""
+    points_path = support_points_output_path(get_job_dir(job_id))
+    return points_path if points_path.exists() else None
 
 
 def get_hollow_mesh_path(job_id: str) -> Optional[Path]:
