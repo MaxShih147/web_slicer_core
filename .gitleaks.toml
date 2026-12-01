@@ -30,7 +30,7 @@ description = "Apple app-specific password (used for notarization)."
 regex = '''(?:^|[\s"'=:])([a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4})(?:$|[\s"'])'''
 
 [allowlist]
-description = "UI text and placeholders, not credentials"
-paths = ['''(^|/)locales?/''', '''package-lock\.json$''']
+description = "UI text, placeholders and macOS crash logs, not credentials"
+paths = ['''(^|/)locales?/''', '''package-lock\.json$''', '''\.ips$''']
 regexTarget = "match"
 regexes = ['''(?i)["'=:\s](?:your[-\w]*|app-specific-password|\[redacted\]|/[^"']*|[a-z]+(?:\.[a-z]+)+|example\w*|change[-_]?me|placeholder|password\d*|passwd|xxx+|\*+|•+|test|dummy|fake\w*|secret|wrong\w*|invalid\w*|correct\w*|new[-_]?password|old[-_]?password)["']?$''']
