@@ -27,7 +27,7 @@ from typing import Optional, Dict, Any, List, Union
 
 import struct
 
-from .config import SLICER_ENGINE_CLI
+from .config import HOLLOW_ENGINE_CLI, SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
 from .preview_scale import preview_scale_for
@@ -874,9 +874,10 @@ async def generate_hollow(
     with open(job_dir / "config_hollow.json", "w") as f:
         json.dump(config.model_dump(), f, indent=2)
 
-    # Build command for hollow export
+    # Build command for hollow export (HOLLOW_ENGINE_BIN may route this one
+    # operation to a different engine; see agent/config.py).
     cmd = [
-        str(SLICER_ENGINE_CLI),
+        str(HOLLOW_ENGINE_CLI),
         "--export-hollow-stl",
         f"--hollowing-min-thickness={config.hollowing_min_thickness}",
         f"--hollowing-quality={config.hollowing_quality}",

@@ -176,6 +176,7 @@ De-identification is landed on the **`dev` branches** of both **`web_slicer_core
 ### Usage (agent / CLI)
 
 - The agent binary path is driven by **`SLICER_ENGINE_BIN`**; `PRUSA_SLICER_BIN` is a local legacy fallback only — do not rely on it as the shipped default.
+- **`HOLLOW_ENGINE_BIN`** (optional) routes only the hollow step (`--export-hollow-stl`, used by `/generate-hollow` and step 1 of `/ortho-process`) to another engine, e.g. the clean-room `kuroshio` binary (`../kuroshio`). Unset, hollowing uses `SLICER_ENGINE_BIN` like every other operation. Contract tests: `HOLLOW_ENGINE_BIN=/path/to/kuroshio python3 -m pytest agent/tests/test_hollow_engine_selection.py`.
 - When invoking the CLI directly, the formal package calls `slicer-engine(.exe)`; the arguments are identical to PrusaSlicer (`--export-sla`, `--export-support-stl`, `--help`, etc.).
 - Running `slicer-engine.exe` on Windows requires `slicer_core.dll`, **`OCCTWrapper.dll`**, and GMP/MPFR (`libgmp-10.dll` / `libmpfr-4.dll`) in the same directory; missing files cause a LoadLibrary failure (error 126).
 
