@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, Optional, Sequence
 
 from . import profiling
-from .config import JOBS_DIR, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
+from .config import JOBS_DIR, SLA_ENGINE_CLI, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
 from .engine_job_queue import serialized_engine_job
 from .power_throttling import disable_for_child
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
@@ -552,8 +552,11 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
 
     try:
         # Run PrusaSlicer CLI
+        # SLA_ENGINE_BIN may route slicing to another engine (see
+        # agent/config.py); engine-generated supports need the slicer engine.
+        engine = SLICER_ENGINE_CLI if supports_enabled else SLA_ENGINE_CLI
         cmd = [
-            str(SLICER_ENGINE_CLI),
+            str(engine),
             "--export-sla",
             "--export-preview-pngs", preview_scale,
             "--output", str(output_file),
