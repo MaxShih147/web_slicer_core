@@ -34,7 +34,15 @@ from .jobs import (
     read_job_status,
     run_slicing,
 )
-from .api_v2 import router as v2_router, prz_session_cleanup_loop
+from .api_v2 import (
+    router as v2_router,
+    prz_session_cleanup_loop,
+    pending_job_spool_loop,
+    clear_pending_spool,
+)
+from . import power_throttling
+from .cors import cors_origins as _cors_origins, enable_cors as _enable_cors, cors_headers_for_request
+from .origin_write_guard import OriginWriteGuardMiddleware
 
 
 # uvicorn 只設定它自己的 logger，因此 `agent.*` 的訊息在實機上會被整個丟棄——
@@ -53,6 +61,9 @@ if not _agent_logger.handlers:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup: preload heavy modules in a background thread so first mesh request is fast."""
+    # agent-large-model-perf D1: the launcher has no foreground window, so
+    # Windows EcoQoS would otherwise run the agent as background work.
+    power_throttling.disable_execution_throttling()
 
     def _preload_heavy_modules() -> None:
         import numpy  # noqa: F401
@@ -65,8 +76,16 @@ async def lifespan(app: FastAPI):
     t = threading.Thread(target=_preload_heavy_modules, daemon=True)
     t.start()
     cleanup_task = asyncio.create_task(prz_session_cleanup_loop())
+    # agent-large-model-perf D4: spool files outlive no restart -- the pending
+    # jobs they belonged to are gone -- then idle jobs spool from here on.
+    try:
+        clear_pending_spool()
+    except Exception:
+        logging.getLogger(__name__).warning("Could not clear the pending-job spool", exc_info=True)
+    spool_task = asyncio.create_task(pending_job_spool_loop())
     yield
     cleanup_task.cancel()
+    spool_task.cancel()
 
 
 app = FastAPI(
@@ -76,59 +95,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration:
-# - local development ports
-# - hosted UI origin for local-agent bridge
-# - optional comma-separated overrides via CORS_ALLOWED_ORIGINS env var
-_cors_origins = {
-    "https://release.dsonline.phrozen3d.info",
-    "https://dev.dsonline.phrozen3d.info",
-    "https://dsonline.phrozen3d.info",
-    "https://dentalslice.onrender.com",
-    "https://dental-testing.onrender.com",
-    "https://ya-ke-nei-bu-ce-shi.onrender.com",
-    # DS-Online branch: cloud HTTPS UI -> local HTTPS agent (Safari mixed-content test)
-    "https://safari-mixed-content-local-https.onrender.com",
-    "https://localhost:5173",   # DS-Online (default Vite port)
-    "https://127.0.0.1:5173",
-    "https://localhost:5174",   # web_slicer_core React UI (alternate port)
-    "https://127.0.0.1:5174",
-    "https://localhost:5175",
-    "https://127.0.0.1:5175",
-    "https://localhost:5176",
-    "https://127.0.0.1:5176",
-    "https://localhost:5177",
-    "https://127.0.0.1:5177",
-    "https://localhost:5178",   # DS-Online (when other ports in use)
-    "https://127.0.0.1:5178",
-    "https://localhost:3000",   # Common dev port
-    "https://127.0.0.1:3000",
-    # Local dev fallback while frontend dev server still runs on HTTP.
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
-    "http://localhost:5175",
-    "http://127.0.0.1:5175",
-    "http://localhost:5176",
-    "http://127.0.0.1:5176",
-    "http://localhost:5177",
-    "http://127.0.0.1:5177",
-    "http://localhost:5178",
-    "http://127.0.0.1:5178",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-}
-_extra_cors_origins = os.getenv("CORS_ALLOWED_ORIGINS", "")
-if _extra_cors_origins.strip():
-    _cors_origins.update(
-        origin.strip()
-        for origin in _extra_cors_origins.split(",")
-        if origin.strip()
-    )
-
-_enable_cors = os.getenv("ENABLE_CORS", "true").lower() in ("true", "1", "yes")
-
+# CORS: allowlist lives in agent.cors (shared with Origin write guard).
 if _enable_cors:
     app.add_middleware(
         CORSMiddleware,
@@ -137,6 +104,10 @@ if _enable_cors:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# Origin write gate: added after CORS so it is outermost; short-circuit responses
+# attach CORS headers themselves (see OriginWriteGuardMiddleware).
+app.add_middleware(OriginWriteGuardMiddleware)
 
 # Global exception handler to catch unhandled errors
 from fastapi.exceptions import RequestValidationError
@@ -149,13 +120,7 @@ from .errors import APIError, file_not_found, internal_error, job_not_found, job
 
 def _cors_headers(request: Request) -> dict:
     """Return CORS headers for the given request's origin, if allowed."""
-    headers = {}
-    if _enable_cors:
-        origin = request.headers.get("origin", "")
-        if origin in _cors_origins:
-            headers["access-control-allow-origin"] = origin
-            headers["access-control-allow-credentials"] = "true"
-    return headers
+    return cors_headers_for_request(request)
 
 
 @app.exception_handler(APIError)
@@ -1100,7 +1065,8 @@ def main():
         raise RuntimeError(
             "TLS cert/key not found. "
             f"cert={TLS_CERT_PATH}, key={TLS_KEY_PATH}. "
-            "Provide AGENT_TLS_CERTFILE/AGENT_TLS_KEYFILE or prepare agent/tls/localhost.crt|key."
+            "Set AGENT_TLS_CERTFILE/AGENT_TLS_KEYFILE, or generate a dev cert into "
+            "agent/tls/localhost.crt|key (see README Development)."
         )
     uvicorn.run(
         app,

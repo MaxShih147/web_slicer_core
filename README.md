@@ -561,7 +561,21 @@ at — see `agent/preview_scale.py`.
 
 ### Backend Development
 
-From the **repository root** (the scripts run the agent with **HTTPS** on `https://127.0.0.1:5179` and require TLS cert/key; see `agent/tls/` or `scripts/trust_dev_tls_*.sh` / `scripts/trust_dev_tls_windows.ps1`).
+From the **repository root** (the scripts run the agent with **HTTPS** on `https://127.0.0.1:5179` and require a TLS cert/key).
+
+**Dev TLS certificate.** No certificate or key is committed to this repo, and the agent never falls back to a cert from Bundle-Launcher or any other checkout (the shared `localhost.key` that used to ship here leaked and must not be used). Either point `AGENT_TLS_CERTFILE` / `AGENT_TLS_KEYFILE` at your own cert and key, or generate a personal dev cert into `agent/tls/` (gitignored) once:
+
+```bash
+mkdir -p agent/tls
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+  -keyout agent/tls/localhost.key -out agent/tls/localhost.crt \
+  -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  -addext "basicConstraints=critical,CA:FALSE" \
+  -addext "extendedKeyUsage=serverAuth"
+```
+
+The cert is `CA:FALSE`, so trusting it only vouches for `localhost`/`127.0.0.1`, not for other sites. Then trust it once with `scripts/trust_dev_tls_macos.sh` or `scripts/trust_dev_tls_windows.ps1`. Packaged installs don't use this: the Launcher creates a per-machine cert at install time and passes its path through the env vars above.
 
 **macOS / Linux**
 
@@ -636,12 +650,22 @@ $PRUSA_SLICER_BIN --version
 
 ### CORS errors in browser
 
-The backend includes CORS middleware for common localhost dev origins and `https://dentalslice.onrender.com`.
-To add more origins without editing code, set:
+The agent hardcodes the SlicerGo Dental hosted UIs plus production dsonline
+(`https://dev.slicergo-dental.phrozen3d.info`,
+`https://release.slicergo-dental.phrozen3d.info`,
+`https://slicergo-dental.phrozen3d.info`,
+`https://dsonline.phrozen3d.info`).
+Localhost and other transitional origins must be supplied via env:
 
 ```bash
-export CORS_ALLOWED_ORIGINS="https://your-ui.example.com,https://another.example.com"
+# macOS / Linux
+export CORS_ALLOWED_ORIGINS="http://localhost:5173,https://localhost:5173,https://dev.dsonline.phrozen3d.info,https://release.dsonline.phrozen3d.info"
+
+# Windows (cmd)
+set CORS_ALLOWED_ORIGINS=http://localhost:5173,https://localhost:5173,https://dev.dsonline.phrozen3d.info,https://release.dsonline.phrozen3d.info
 ```
+
+`scripts/run_agent.bat` / `scripts/run_agent.sh` set a localhost default when the variable is unset.
 
 ### Support mesh not appearing
 
@@ -874,3 +898,7 @@ export CORS_ALLOWED_ORIGINS="https://your-ui.example.com,https://another.example
 PrusaSlicer is licensed under AGPLv3. See the fork repository for details.
 
 > **Due to de-identification, the new note is: de-branding renames consumer-facing artifacts only — it does NOT change AGPLv3 obligations.** The AGPL license, copyright, modification notices, and Corresponding Source offer must still ship with the consumer package (see `legal/slicer-engine/` and `openspec/changes/backend-slicer-engine-deidentification/`).
+
+## Secret scanning
+
+Run once per clone: `git config core.hooksPath .githooks` (needs `gitleaks`: `brew install gitleaks` / `winget install gitleaks`). The pre-commit hook then blocks commits that contain passwords, keys or tokens. CI (`.github/workflows/secret-scan.yml`) scans every push. Rules: `.gitleaks.toml`.

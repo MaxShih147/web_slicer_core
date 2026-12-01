@@ -219,6 +219,56 @@ def open_boundary_stats(mesh: "trimesh.Trimesh") -> dict:
     }
 
 
+_PLANE_OFFSET_STEP = 0.2
+
+
+def _float_plane_group_inverse(normals: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Grouping before classifier-plane-group-int-keys: 4-column float unique."""
+    qn = np.round(normals, 2)
+    qo = np.round(offsets / _PLANE_OFFSET_STEP) * _PLANE_OFFSET_STEP
+    keys_matrix = np.column_stack([qn, qo[:, None]])          # (M, 4)
+    _, inv = np.unique(keys_matrix, axis=0, return_inverse=True)
+    return inv.ravel().astype(np.int64)
+
+
+def group_faces_by_quantized_plane(normals: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Group label per face: normal rounded to 0.01, offset to 0.2 mm.
+
+    Packs the quantized values into one int64 key and runs a 1D np.unique,
+    which is far faster than the 4-column float np.unique(axis=0) it replaces.
+    np.round(x, 2) is rint(x * 100) / 100, so equal integers give equal floats
+    and the groups are the same. Integers have no -0, so -0.0 and 0.0 share a
+    group, as the float unique already does on numpy 2.5.2.
+
+    Non-finite values, or a key range that would overflow int64, fall back to
+    the float grouping.
+
+    Labels are consecutive from 0, ordered by key; callers must not depend on
+    the label order.
+    """
+    m = len(normals)
+    if m == 0:
+        return np.zeros(0, dtype=np.int64)
+    if not (np.isfinite(normals).all() and np.isfinite(offsets).all()):
+        return _float_plane_group_inverse(normals, offsets)
+
+    kn = np.rint(normals * 100.0)
+    ko = np.rint(offsets / _PLANE_OFFSET_STEP)
+    kn_min = float(kn.min())
+    ko_min = float(ko.min())
+    n_span = float(kn.max()) - kn_min + 1.0
+    o_span = float(ko.max()) - ko_min + 1.0
+    if n_span ** 3 * o_span >= 2.0 ** 62:
+        return _float_plane_group_inverse(normals, offsets)
+
+    n_span_i = int(n_span)
+    kn_i = (kn - kn_min).astype(np.int64)
+    key = (kn_i[:, 0] * n_span_i + kn_i[:, 1]) * n_span_i + kn_i[:, 2]
+    key = key * int(o_span) + (ko - ko_min).astype(np.int64)
+    _, inv = np.unique(key, return_inverse=True)
+    return inv.ravel().astype(np.int64)
+
+
 def large_outer_flat_plane_stats(mesh: "trimesh.Trimesh") -> dict:
     """Largest near-coplanar face group + one-side vertex check.
 
@@ -231,18 +281,12 @@ def large_outer_flat_plane_stats(mesh: "trimesh.Trimesh") -> dict:
     centroids = mesh.vertices[mesh.faces].mean(axis=1)    # (M, 3)
     offsets   = np.einsum("ij,ij->i", normals, centroids) # plane offset per face
 
-    # Quantize for grouping: normal to 2 dp, offset to nearest 0.2 mm
-    OFFSET_STEP = 0.2
-    qn = np.round(normals, 2)
-    qo = np.round(offsets / OFFSET_STEP) * OFFSET_STEP
-
     weighted_normals   = normals   * areas[:, None]   # (M, 3) — computed once
     weighted_centroids = centroids * areas[:, None]   # (M, 3) — computed once
 
-    # Vectorized grouping: replaces Python for-loop (M dict ops) with NumPy unique+bincount
-    keys_matrix = np.column_stack([qn, qo[:, None]])          # (M, 4)
-    _, inv, group_counts = np.unique(keys_matrix, axis=0,
-                                      return_inverse=True, return_counts=True)
+    # Group faces by quantized normal (0.01) and plane offset (0.2 mm)
+    inv = group_faces_by_quantized_plane(normals, offsets)
+    group_counts = np.bincount(inv) if len(inv) else np.zeros(0, dtype=np.int64)
     n_groups = len(group_counts)
     if n_groups > 0:
         group_areas = np.bincount(inv, weights=areas, minlength=n_groups)
@@ -539,8 +583,22 @@ def _compute_derived_ratios(features: ModelFeatures) -> None:
 
 
 
+def _fill_open_boundary(features: ModelFeatures, mesh: "trimesh.Trimesh") -> None:
+    """OpenBoundary group: fill the open-edge fields, or log and leave them None."""
+    try:
+        _bd = open_boundary_stats(mesh)
+        features.open_edge_count             = _bd["open_edge_count"]
+        features.boundary_loop_count         = _bd["boundary_loop_count"]
+        features.total_open_edge_length_mm   = _bd["total_open_edge_length_mm"]
+        features.largest_loop_length_mm      = _bd["largest_loop_length_mm"]
+    except Exception as _exc:
+        logger.error("OpenBoundary extraction failed: %s", _exc)
+
+
 def extract_model_features(
-    mesh: "trimesh.Trimesh", skip_projection_shape: bool = False
+    mesh: "trimesh.Trimesh",
+    skip_projection_shape: bool = False,
+    stop_if_closed: bool = False,
 ) -> ModelFeatures:
     """Run all four feature extraction groups and return a populated ModelFeatures.
 
@@ -557,9 +615,25 @@ def extract_model_features(
     ProjectionShape-derived field or signal (see design.md D4). Not exposed as
     an API parameter; classify_dental_model() and all other confirm() targets
     always run the full group.
+
+    stop_if_closed: when True, OpenBoundary runs first and, if the mesh has
+    no open edge at all, extraction stops there (only the open-boundary fields
+    and the ratios derived from them are set). Only confirm_dental_model_type()
+    passes True, and only for target == INTRAORAL_SCAN: a closed mesh can
+    never reach P3, the one branch that confirms an intraoral scan
+    (intraoral-scan-confirm-perf D3). The groups are independent, so running
+    OpenBoundary first changes no value.
     """
     features = ModelFeatures()
     _pca_axes = None  # intermediate, required by ProjectionShape; not stored in features
+
+    open_boundary_done = False
+    if stop_if_closed:
+        _fill_open_boundary(features, mesh)
+        open_boundary_done = True
+        if features.open_edge_count == 0:
+            _compute_derived_ratios(features)
+            return features
 
     # ----- PCA -----
     try:
@@ -599,14 +673,8 @@ def extract_model_features(
             logger.error("ProjectionShape extraction failed: %s", _exc)
 
     # ----- OpenBoundary -----
-    try:
-        _bd = open_boundary_stats(mesh)
-        features.open_edge_count             = _bd["open_edge_count"]
-        features.boundary_loop_count         = _bd["boundary_loop_count"]
-        features.total_open_edge_length_mm   = _bd["total_open_edge_length_mm"]
-        features.largest_loop_length_mm      = _bd["largest_loop_length_mm"]
-    except Exception as _exc:
-        logger.error("OpenBoundary extraction failed: %s", _exc)
+    if not open_boundary_done:
+        _fill_open_boundary(features, mesh)
 
     # ----- FlatPlane -----
     try:
@@ -1406,9 +1474,16 @@ def confirm_dental_model_type(mesh: "trimesh.Trimesh", target: DentalModelType) 
     no branch reachable for this target reads any ProjectionShape-derived field
     or signal (see design.md D4). All other targets still run full extraction.
     """
+    is_intraoral = target == DentalModelType.INTRAORAL_SCAN
     features = extract_model_features(
-        mesh, skip_projection_shape=(target == DentalModelType.INTRAORAL_SCAN)
+        mesh, skip_projection_shape=is_intraoral, stop_if_closed=is_intraoral
     )
+
+    # ---- No open edge: P3 cannot fire, so this is no intraoral scan ----
+    # largest_loop_length_mm is 0, large_open_boundary_score is 0 < STRONG_SIGNAL_MIN
+    # (intraoral-scan-confirm-perf D3).
+    if is_intraoral and features.open_edge_count == 0:
+        return False
 
     # ---- P0: PCA failed ----
     if features.axis_l1_mm is None:
