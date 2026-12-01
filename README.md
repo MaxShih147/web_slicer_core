@@ -898,3 +898,7 @@ set CORS_ALLOWED_ORIGINS=http://localhost:5173,https://localhost:5173,https://de
 PrusaSlicer is licensed under AGPLv3. See the fork repository for details.
 
 > **Due to de-identification, the new note is: de-branding renames consumer-facing artifacts only — it does NOT change AGPLv3 obligations.** The AGPL license, copyright, modification notices, and Corresponding Source offer must still ship with the consumer package (see `legal/slicer-engine/` and `openspec/changes/backend-slicer-engine-deidentification/`).
+
+## Secret scanning
+
+Run once per clone: `git config core.hooksPath .githooks` (needs `gitleaks`: `brew install gitleaks` / `winget install gitleaks`). The pre-commit hook then blocks commits that contain passwords, keys or tokens. CI (`.github/workflows/secret-scan.yml`) scans every push. Rules: `.gitleaks.toml`.

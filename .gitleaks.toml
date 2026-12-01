@@ -1,0 +1,36 @@
+# Default gitleaks rules plus rules for hard-coded passwords (test accounts included).
+# Default rules need high-entropy values, so a plain password slips past them.
+# False positive on one line: end the line with a `gitleaks:allow` comment.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "hardcoded-password"
+description = "Hard-coded password in quotes. Read it from an environment variable instead."
+regex = '''(?i)(?:password|passwd|pwd|密碼)\w*["']?\s*[:=]\s*["']([^"'\s$<{]{6,})["']'''
+keywords = ["password", "passwd", "pwd", "密碼"]
+
+[[rules]]
+id = "hardcoded-password-env"
+description = "Password written into an env, shell or YAML file."
+path = '''(?i)(^|/)\.env[^/]*$|\.(sh|bat|ps1|ya?ml)$'''
+regex = '''(?i)(?:password|passwd|pwd)\w*\s*[:=]\s*([^\s"'$<{%#]{6,})'''
+keywords = ["password", "passwd", "pwd"]
+
+[[rules]]
+id = "html-prefilled-password"
+description = "Password field with a prefilled value."
+regex = '''(?i)type=["']password["'][^>]*\svalue=["']([^"']{4,})["']|\svalue=["']([^"']{4,})["'][^>]*type=["']password["']'''
+keywords = ["password"]
+
+[[rules]]
+id = "apple-app-specific-password"
+description = "Apple app-specific password (used for notarization)."
+regex = '''(?:^|[\s"'=:])([a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4})(?:$|[\s"'])'''
+
+[allowlist]
+description = "UI text and placeholders, not credentials"
+paths = ['''(^|/)locales?/''', '''package-lock\.json$''']
+regexTarget = "match"
+regexes = ['''(?i)["'=:\s](?:your[-\w]*|app-specific-password|\[redacted\]|/[^"']*|[a-z]+(?:\.[a-z]+)+|example\w*|change[-_]?me|placeholder|password\d*|passwd|xxx+|\*+|•+|test|dummy|fake\w*|secret|wrong\w*|invalid\w*|correct\w*|new[-_]?password|old[-_]?password)["']?$''']
