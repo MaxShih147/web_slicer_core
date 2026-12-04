@@ -100,12 +100,12 @@ if defined AGENT_TLS_KEYFILE (
 )
 if not exist "%CERT_PATH%" (
     echo [ERROR] TLS cert not found: %CERT_PATH%
-    echo Set AGENT_TLS_CERTFILE and AGENT_TLS_KEYFILE, or generate a dev cert into agent\tls\localhost.crt^|key (see README Development)
+    echo Set AGENT_TLS_CERTFILE and AGENT_TLS_KEYFILE, or generate a dev cert into agent\tls\localhost.crt^|key ^(see README Development^)
     exit /b 1
 )
 if not exist "%KEY_PATH%" (
     echo [ERROR] TLS key not found: %KEY_PATH%
-    echo Set AGENT_TLS_CERTFILE and AGENT_TLS_KEYFILE, or generate a dev cert into agent\tls\localhost.crt^|key (see README Development)
+    echo Set AGENT_TLS_CERTFILE and AGENT_TLS_KEYFILE, or generate a dev cert into agent\tls\localhost.crt^|key ^(see README Development^)
     exit /b 1
 )
 set AGENT_TLS_CERTFILE=%CERT_PATH%
