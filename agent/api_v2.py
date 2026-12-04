@@ -1938,6 +1938,34 @@ async def get_layers_zip_v2(job_id: str):
     )
 
 
+@router.get("/slices/{job_id}/fpga.zip")
+async def get_fpga_zip_v2(job_id: str):
+    """
+    [atlas-fpga-demo] Every layer as png/NNNNN.png + FPGA RLE rle/NNNNN.rle
+    (DS-Online docs/FPGA通信协议.md §4), plus manifest.json. Built once from
+    model.sl1 and cached as output/model_fpga.zip. Engineering branch only.
+    """
+    status_data = _job_status_or_raise(job_id)
+    _require_completed(status_data, job_id)
+
+    output_dir = get_job_dir(job_id) / "output"
+    sl1_path = output_dir / "model.sl1"
+    if not sl1_path.exists():
+        raise file_not_found(".sl1 archive not found")
+
+    fpga_path = output_dir / "model_fpga.zip"
+    if not fpga_path.exists():
+        from .fpga_rle import sl1_to_fpga_zip
+        try:
+            await asyncio.get_event_loop().run_in_executor(
+                None, sl1_to_fpga_zip, sl1_path, fpga_path
+            )
+        except ValueError as exc:
+            raise validation_error(str(exc))
+
+    return FileResponse(fpga_path, media_type="application/zip", filename="fpga.zip")
+
+
 def _decode_preview_rgb(field: Optional[dict]) -> Optional["np.ndarray"]:
     """Decode a preview field { width, height, rgb_b64 } into (H, W, 3) uint8.
     Returns None if missing/invalid; encoder will fall back to a black preview."""
