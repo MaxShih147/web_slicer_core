@@ -31,6 +31,8 @@ hand-maintained prose and is left untouched by --write. -->
 | `JOB_ALREADY_EXECUTED` | 409 | false | Job 已執行，不再接受修改 |
 | `JOB_STILL_PROCESSING` | 200 | true | Job 尚未完成，無法下載結果 |
 | `JOB_FAILED` | 409 | false | Job 執行失敗，無法下載結果 |
+| `JOB_TIMEOUT` | 409 | false | Job 超過時間上限，引擎已被背景服務強制結束（產生支撐 300 秒、抽殼 120 秒、切片連續 120 秒沒有輸出） |
+| `JOB_INTERRUPTED` | 409 | true | 背景服務重新啟動時，這個 Job 還在等待或處理中；它不會再執行，請重新送出 |
 | `MODEL_NOT_FOUND` | 404 | false | Job 上沒有模型，或指定的 source 檔案不存在 |
 | `ORIGIN_FORBIDDEN` | 403 | false | 寫入請求的 Origin 不在 CORS 白名單 |
 | `PAYLOAD_TOO_LARGE` | 413 | false | 寫入請求 Content-Length 超過 550MB 上限 |

@@ -248,9 +248,10 @@ _NOT_PASSED = object()
 class TestOtherCliRunsHaveNoTimeout:
     """support-generation-error-codes: 其他 CLI 流程不加逾時 (task 4.2)
 
-    Every engine run except generate_supports() must reach run_prusa_cli
-    without a time limit, so it keeps waiting for the engine however long it
-    takes. The stand-in records what it was handed and stops the operation
+    The engine runs that never enter the engine queue from the UI (cut, export
+    support points, slice_model) must reach run_prusa_cli without a time limit.
+    Support and hollow generation do get one, and run_slicing has its own
+    no-progress limit: see test_job_time_limits.py. The stand-in records what it was handed and stops the operation
     there; nothing after the engine call matters to this check.
     """
 
@@ -270,12 +271,11 @@ class TestOtherCliRunsHaveNoTimeout:
     @pytest.mark.parametrize(
         "operation",
         [
-            lambda job_dir: sla_operations.generate_hollow(job_dir, SLAConfig()),
             lambda job_dir: sla_operations.cut_with_plane(job_dir, CutConfig(cut_height=5)),
             lambda job_dir: sla_operations.export_support_points(job_dir, SLAConfig()),
             lambda job_dir: sla_operations.slice_model(job_dir, SLAConfig()),
         ],
-        ids=["hollow", "cut", "export-support-points", "slice-model"],
+        ids=["cut", "export-support-points", "slice-model"],
     )
     def test_engine_call_has_no_timeout(self, tmp_path, recorded, operation):
         with pytest.raises(_StopAtCli):
@@ -288,10 +288,10 @@ class TestOtherCliRunsHaveNoTimeout:
             asyncio.run(sla_operations.generate_supports(tmp_path, SLAConfig()))
         assert recorded == [sla_operations.SUPPORT_GENERATION_TIMEOUT_SEC]
 
-    @pytest.mark.parametrize("name", ["run_slicing", "export_project_3mf"])
+    @pytest.mark.parametrize("name", ["export_project_3mf"])
     def test_jobs_slicing_subprocesses_have_no_timeout(self, name):
-        """The slicing subprocesses in jobs.py spawn the engine themselves and
-        must stay without wait_for / a timeout."""
+        """export_project_3mf spawns the engine itself and must stay without
+        wait_for / a timeout. (run_slicing has a no-progress limit.)"""
         source = inspect.getsource(inspect.unwrap(getattr(jobs, name)))
         assert "create_subprocess_exec" in source
         assert "wait_for" not in source

@@ -26,7 +26,7 @@ from agent.models import CutConfig, SLAConfig
 def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
     """Replace run_prusa_cli with a fake that never launches a process."""
 
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None):
+    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         if stdout_file:
             with open(stdout_file, "wb") as f:
                 f.write(stdout)

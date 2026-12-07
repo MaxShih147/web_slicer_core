@@ -2493,6 +2493,11 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             },
         )
 
+    # Executed and waiting in the engine queue: execute / ortho-process drop the
+    # job from _pending_jobs, and status.json stays "pending" until its turn.
+    if job_exists(job_id):
+        return V2Response(success=True, data={"jobId": job_id, "status": JobStatus.PENDING.value})
+
     raise job_not_found(job_id)
 
 

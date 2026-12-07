@@ -101,6 +101,19 @@ def job_failed(error: str = None) -> APIError:
     return APIError("JOB_FAILED", msg, 409, retryable=False)
 
 
+def job_timeout(error: str = None) -> APIError:
+    return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
+
+
+def job_interrupted(error: str = None) -> APIError:
+    return APIError(
+        "JOB_INTERRUPTED",
+        error or "The agent restarted before this job finished",
+        409,
+        retryable=True,
+    )
+
+
 def model_not_found(detail: str = None) -> APIError:
     return APIError(
         "MODEL_NOT_FOUND",
