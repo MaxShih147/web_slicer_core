@@ -25,7 +25,7 @@
 ## 4. 驗收（自動）
 
 - [x] 4.1 `pytest agent/tests` 全過（既有失敗 `test_prz_print_time.py::test_6_11_single_normal_layer_full_params` 除外）
-- [x] 4.2 5 個 U 型加底座檔（照一鍵處理先擺正）：全部完成，每檔 10–14 道斜牆、9–12 個側壁排液孔，1.7–2.5 秒（measurements.md）
+- [x] 4.2 5 個 U 型加底座檔（照一鍵處理先擺正）：全部完成，每檔 12–14 道斜牆、11–12 個側壁排液孔，1.7–2.6 秒（measurements.md）
 - [x] 4.3 6 個實心底座檔：`ortho_result.stl` 與變更前逐位元相同
 - [x] 4.4 6 個沒有底座的 U 型口掃檔：在 devstack 後端的 Python 環境（trimesh 4.11）仍完成、回傳原模型
 - [x] 4.5 kuroshio 挖空引擎：5 個 U 型加底座檔全部完成

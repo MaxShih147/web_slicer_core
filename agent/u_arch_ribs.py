@@ -258,6 +258,11 @@ def layout_ribs(poly, gap_max: float, angle_deg: float = RIB_ANGLE_DEG) -> RibLa
             return None
         return end
 
+    def side(q):
+        """Which wall q is on: the sign of its offset from the centreline."""
+        c, _, n = _frame(line, line.project(Point(q)))
+        return 1.0 if np.dot(q - c, n) >= 0 else -1.0
+
     def along_wall(q, distance, direction):
         """The point `distance` further on along the wall from q."""
         s = ring.project(Point(q))
@@ -290,8 +295,12 @@ def layout_ribs(poly, gap_max: float, angle_deg: float = RIB_ANGLE_DEG) -> RibLa
         for _ in range(500):
             gap = min(float(np.linalg.norm(end - start)), gap_max)
             # a bump in the wall can spoil one start point: slide on a little
-            for extra in (0.0, 0.5, 1.0, 1.5):
+            for extra in np.arange(0.0, gap_max + 0.01, 0.5):
                 nxt_start = along_wall(end, gap + extra, direction)
+                # sliding round a tip would put it on the wall it came from
+                if side(nxt_start) != side(end):
+                    nxt_end = None
+                    break
                 nxt_end = rib_from(nxt_start, direction)
                 if nxt_end is not None:
                     break
