@@ -195,7 +195,7 @@ def test_timed_out_support_generation_frees_the_queue(tmp_path, monkeypatch):
     assert events == ["job-a-spawned", "job-a-killed", "job-b-spawned"]
     a = read_job_status("job-a")
     assert a["status"] == JobStatus.FAILED
-    assert a["error_code"] == "SUPPORT_GENERATION_FAILED"
+    assert a["error_code"] == "JOB_TIMEOUT"
     b = read_job_status("job-b")
     assert b["status"] == JobStatus.COMPLETED
     assert b["has_support_mesh"] is True

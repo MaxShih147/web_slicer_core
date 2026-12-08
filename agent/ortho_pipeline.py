@@ -31,6 +31,7 @@ from .engine_job_queue import serialized_engine_job
 from .jobs import get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
 from .sla_operations import (
+    EngineTimeoutError,
     boolean_meshes,
     compute_hex_grid_layout,
     generate_drain_holes,
@@ -1281,7 +1282,11 @@ async def run_ortho_pipeline(
         logger.exception(f"[ortho_pipeline:{job_id}] Pipeline failed")
         status_data["status"] = "failed"
         status_data["error"] = str(e)
-        status_data["error_code"] = getattr(e, "_api_error_code", None)
+        # The hollow step is the only one that runs the engine; the agent kills
+        # it past its limit (generate_hollow) and that is a timeout, not a crash.
+        status_data["error_code"] = (
+            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else getattr(e, "_api_error_code", None)
+        )
         status_file = get_job_dir(job_id) / "status.json"
         with open(status_file, "w") as f:
             json.dump(status_data, f)

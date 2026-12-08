@@ -78,11 +78,29 @@ def notify_launcher_if_prusa_crashed(returncode: Optional[int]) -> None:
 # detected support points. See generate_supports().
 SUPPORT_DETECTION_LAYER_HEIGHT = 0.15
 
-# Time limit for the support-only engine run (generate_supports). Without one, an
-# engine that never finishes (e.g. its support clustering looping forever on a
-# zero Max Connector Length) holds the serialized engine queue for good. No other
-# CLI run has a limit.
-SUPPORT_GENERATION_TIMEOUT_SEC = 120
+# Time limits for the engine jobs that share the serialized engine queue. Without
+# one, an engine that never finishes (e.g. its support clustering looping forever
+# on a zero Max Connector Length) holds the queue for good. Each limit is the
+# longest run measured on 2026-12-07 x 2.5 (slow machine) x 2 (margin), rounded
+# up, and never below 120 s: support 52.6 s, hollow 3.9 s, slicing 21.0 s silent.
+SUPPORT_GENERATION_TIMEOUT_SEC = 300
+HOLLOW_GENERATION_TIMEOUT_SEC = 120
+# Slicing has no total limit (a large model is rightly slow); this is how long
+# the engine may print nothing at all.
+SLICE_STALL_TIMEOUT_SEC = 120
+
+# Test switch: a positive number of seconds here replaces every limit above, so
+# a tester can reach a timeout without a model that really hangs.
+TIME_LIMIT_OVERRIDE_ENV = "AGENT_TIME_LIMIT_OVERRIDE_SEC"
+
+
+def time_limit(default_sec: float) -> float:
+    """The limit to apply: ``default_sec``, or the test switch when it is set."""
+    try:
+        override = float(os.getenv(TIME_LIMIT_OVERRIDE_ENV, ""))
+    except ValueError:
+        return default_sec
+    return override if override > 0 else default_sec
 
 # How long to wait for a killed engine to exit and close its pipes.
 _REAP_TIMEOUT_SEC = 10
@@ -539,7 +557,7 @@ async def generate_supports(
     cmd.append(str(input_file))
 
     returncode, stdout, stderr = await run_prusa_cli(
-        cmd, stderr_file, stdout_file, timeout_sec=SUPPORT_GENERATION_TIMEOUT_SEC
+        cmd, stderr_file, stdout_file, timeout_sec=time_limit(SUPPORT_GENERATION_TIMEOUT_SEC)
     )
 
     # Classify purely from the CLI text output — never the exit code. The fork's
@@ -885,7 +903,9 @@ async def generate_hollow(
         str(input_file),
     ]
 
-    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file)
+    returncode, stdout, stderr = await run_prusa_cli(
+        cmd, stderr_file, timeout_sec=time_limit(HOLLOW_GENERATION_TIMEOUT_SEC)
+    )
 
     if returncode != 0:
         error_msg = stderr.decode("utf-8", errors="replace")

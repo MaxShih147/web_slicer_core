@@ -2487,11 +2487,19 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             success=True,
             data={
                 "jobId": job_id,
-                "status": _pending_jobs[job_id]["status"],
+                # A job folder at this point means the job was submitted
+                # (generate-supports / generate-hollow keep the table entry)
+                # and status.json still says "pending": it waits in the queue.
+                "status": JobStatus.PENDING.value if job_exists(job_id) else _pending_jobs[job_id]["status"],
                 "config": _pending_jobs[job_id]["config"],
                 "modelCount": len(_pending_jobs[job_id]["models"]),
             },
         )
+
+    # Executed and waiting in the engine queue: execute / ortho-process drop the
+    # job from _pending_jobs, and status.json stays "pending" until its turn.
+    if job_exists(job_id):
+        return V2Response(success=True, data={"jobId": job_id, "status": JobStatus.PENDING.value})
 
     raise job_not_found(job_id)
 

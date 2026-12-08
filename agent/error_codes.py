@@ -109,6 +109,21 @@ _GENERIC: Tuple[ErrorCodeSpec, ...] = (
         note="Job 執行失敗，無法下載結果",
     ),
     ErrorCodeSpec(
+        code="JOB_TIMEOUT",
+        http_status=409,
+        retryable=False,
+        owner="python",
+        note="Job 超過時間上限，引擎已被背景服務強制結束"
+        "（產生支撐 300 秒、抽殼 120 秒、切片連續 120 秒沒有輸出）",
+    ),
+    ErrorCodeSpec(
+        code="JOB_INTERRUPTED",
+        http_status=409,
+        retryable=True,
+        owner="python",
+        note="背景服務重新啟動時，這個 Job 還在等待或處理中；它不會再執行，請重新送出",
+    ),
+    ErrorCodeSpec(
         code="MODEL_NOT_FOUND",
         http_status=404,
         retryable=False,
