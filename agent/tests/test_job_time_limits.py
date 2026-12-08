@@ -254,6 +254,17 @@ class TestStatusEndpoint:
         assert body["success"] is True
         assert body["data"]["status"] == "pending"
 
+    def test_a_queued_support_or_hollow_job_reads_as_pending_not_created(self, client):
+        # generate-supports / generate-hollow keep the job in the in-memory
+        # table (it can still be sliced later), so that table must not hide the
+        # "pending" that create_job wrote to disk.
+        job_id = client.post("/api/v2/slices", json={}).json()["data"]["jobId"]
+        assert client.get(f"/api/v2/slices/{job_id}").json()["data"]["status"] == "created"
+
+        jobs.create_job(job_id)
+
+        assert client.get(f"/api/v2/slices/{job_id}").json()["data"]["status"] == "pending"
+
     @pytest.mark.parametrize(
         "code, retryable",
         [("JOB_TIMEOUT", False), ("JOB_INTERRUPTED", True)],
