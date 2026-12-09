@@ -3,7 +3,9 @@
 Rules (deliberately different from local-library-service):
 - Missing Origin → allow (local scripts).
 - Origin present but not in CORS allowlist → 403 ORIGIN_FORBIDDEN.
-- Origin allowed → enforce Content-Length ≤ 550 MiB before call_next.
+- Origin allowed → pass through. There is no size limit here: the product
+  limit is not decided, and the earlier 550 MiB one refused models the
+  backend may be able to process.
 """
 
 from __future__ import annotations
@@ -13,10 +15,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .cors import cors_headers_for_request, cors_origins, enable_cors
-from .errors import origin_forbidden, payload_too_large
+from .errors import origin_forbidden
 
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-MAX_UPLOAD_BYTES = 550 * 1024 * 1024  # 550 MiB
 
 
 class OriginWriteGuardMiddleware(BaseHTTPMiddleware):
@@ -34,19 +35,10 @@ class OriginWriteGuardMiddleware(BaseHTTPMiddleware):
 
         origin = request.headers.get("origin")
         if not origin:
-            # No Origin → allow (local scripts). Do not apply the 550MB gate here.
+            # No Origin → allow (local scripts).
             return await call_next(request)
 
         if origin not in cors_origins:
             return origin_forbidden().to_response(cors_headers_for_request(request))
-
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                size = int(content_length)
-            except ValueError:
-                size = -1
-            if size > MAX_UPLOAD_BYTES:
-                return payload_too_large().to_response(cors_headers_for_request(request))
 
         return await call_next(request)

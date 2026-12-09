@@ -1,4 +1,4 @@
-"""Origin write guard + 550MB limit (agent-origin-write-guard).
+"""Origin write guard (agent-origin-write-guard).
 
 Seam: HTTP middleware on the agent app for `/api/` write methods.
 """
@@ -136,25 +136,11 @@ def _post_declaring(content_length: int):
     return holder["status"], holder["headers"], holder["body"]
 
 
-class TestPayloadLimit:
-    def test_oversized_content_length_is_413_with_cors(self, client):
-        """Reject via Content-Length only — do not upload 550MB."""
-        import json
-
-        before = set(_pending_jobs)
-        status, headers, raw = _post_declaring(MAX_BYTES + 1)
-
-        assert status == 413
-        body = json.loads(raw)
-        assert body["code"] == "PAYLOAD_TOO_LARGE"
-        assert "550" in body["message"]
-        assert body["data"]["retryable"] is False
-        assert headers.get("access-control-allow-origin") == WHITELIST_ORIGIN
-        assert set(_pending_jobs) == before
-
-    def test_content_length_at_the_limit_passes_the_guard(self, client):
-        """550 MiB exactly is allowed; only more than that is refused."""
-        status, _headers, _raw = _post_declaring(MAX_BYTES)
+class TestNoPayloadLimit:
+    def test_oversized_content_length_passes_the_guard(self, client):
+        """The guard has no size limit: the product limit is not decided, and
+        the 550 MiB one refused models the backend may be able to process."""
+        status, _headers, _raw = _post_declaring(MAX_BYTES + 1)
         assert status != 413
 
 
