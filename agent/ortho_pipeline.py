@@ -846,6 +846,117 @@ def _complete_as_no_hollow(
         json.dump(status_data, f)
 
 
+# The U-arch hollow is taken with no closing distance. Closing rounds the
+# cavity by first eroding the model by (wall + closing): a 2 mm closing removes
+# every part of a base narrower than 2 * (3 + 2) = 10 mm, and a U-arch base is
+# 7-16 mm wide, so the cavity broke into a few pockets. With 0 it follows the
+# base all the way round (measured on five U-arch bases: one piece each, apart
+# from slivers).
+_U_ARCH_HOLLOW_CLOSING_DISTANCE = 0.0
+
+
+async def _run_u_arch_rib_path(
+    job_id: str,
+    job_dir: Path,
+    input_path: Path,
+    input_mesh: "trimesh.Trimesh",
+    output_dir: Path,
+    status_data: dict,
+    total_steps: int,
+    *,
+    hollowing_min_thickness: float,
+    hollowing_quality: float,
+    bottom_z_threshold: float,
+    extension_distance: float,
+    hex_cell_radius: float,
+    hex_wall_thickness: float,
+    drain_hole_radius: float,
+) -> None:
+    """Hollow a U-arch model with ribs instead of hex cells.
+
+    The cavity is opened at the bottom exactly as on the hex path (floor
+    pushed below the bed, aligned to the model), then split by ribs at
+    +/-60 degrees with a drain hole through each at the bed, plus drains
+    through the shell. When the model cannot be hollowed (an open scan has no
+    inside) or no rib fits, the model is returned as it was - what this path
+    always did before.
+    """
+    from .u_arch_ribs import build_rib_cut
+
+    def keep_as_is(reason: str) -> None:
+        _complete_as_no_hollow(
+            job_id, job_dir, input_path, output_dir, status_data, total_steps,
+            reason=f"Pre-hollow: U-arch detected, {reason}",
+        )
+
+    _update_progress(job_id, 1, total_steps, "Generating hollow mesh...", status_data)
+    logger.info(f"[ortho_pipeline:{job_id}] U-arch: generating hollow (closing distance "
+                f"{_U_ARCH_HOLLOW_CLOSING_DISTANCE})")
+    config = SLAConfig(
+        hollowing_enable=True,
+        hollowing_min_thickness=hollowing_min_thickness,
+        hollowing_quality=hollowing_quality,
+        hollowing_closing_distance=_U_ARCH_HOLLOW_CLOSING_DISTANCE,
+    )
+    result = await generate_hollow(job_dir, config, input_file=input_path)
+    if not result.success:
+        keep_as_is(f"no hollow interior ({result.error})")
+        return
+    hollow_mesh = load_trimesh(result.hollow_mesh_path)
+    if len(hollow_mesh.faces) == 0:
+        keep_as_is("hollow interior is empty")
+        return
+
+    _update_progress(job_id, 2, total_steps, "Extending bottom vertices...", status_data)
+    extend_bottom_vertices(hollow_mesh, threshold=bottom_z_threshold, distance=extension_distance)
+    floor_z = float(hollow_mesh.bounds[0][2]) + extension_distance
+
+    _update_progress(job_id, 3, total_steps, "Aligning hollow to input model...", status_data)
+    shift = (input_mesh.bounds[0] + input_mesh.bounds[1]) / 2
+    hollow_mesh.apply_translation(shift)
+    floor_z += float(shift[2])
+    cavity = hollow_mesh.copy()
+    flip_mesh_faces(cavity)
+
+    _update_progress(job_id, 4, total_steps, "Generating ribs...", status_data)
+    try:
+        rib_cut = build_rib_cut(
+            input_mesh, cavity, floor_z,
+            rib_thickness=hex_wall_thickness,
+            gap_max=hex_cell_radius,
+            drain_radius=drain_hole_radius,
+        )
+    except Exception as exc:  # geometry this path cannot handle: keep the old outcome
+        logger.warning(f"[ortho_pipeline:{job_id}] U-arch ribs failed: {exc}")
+        keep_as_is(f"ribs could not be built ({exc})")
+        return
+    if rib_cut.cut is None:
+        keep_as_is("no rib fits the hollow")
+        return
+    logger.info(
+        f"[ortho_pipeline:{job_id}] U-arch ribs: {rib_cut.ribs} ribs in {rib_cut.pockets} "
+        f"pocket(s), {rib_cut.side_drains} side drains"
+    )
+
+    _update_progress(job_id, 10, total_steps, "Computing final difference...", status_data)
+    result_mesh = boolean_meshes(input_mesh, rib_cut.cut, BooleanOperation.DIFFERENCE)
+    ortho_result_path = output_dir / "ortho_result.stl"
+    result_mesh.export(str(ortho_result_path))
+    _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
+
+    status_data["status"] = "completed"
+    status_data["ortho_progress"] = {
+        "step": total_steps,
+        "total_steps": total_steps,
+        "description": "Complete",
+    }
+    status_data["has_ortho_result"] = True
+    status_data["output_path"] = str(ortho_result_path)
+    with open(get_job_dir(job_id) / "status.json", "w") as f:
+        json.dump(status_data, f)
+    logger.info(f"[ortho_pipeline:{job_id}] Pipeline completed (U-arch ribs)")
+
+
 @serialized_engine_job
 async def run_ortho_pipeline(
     job_id: str,
@@ -898,10 +1009,18 @@ async def run_ortho_pipeline(
         input_mesh = load_trimesh(input_path)
 
         # ===== Pre-hollow model type classification =====
+        # A U-arch base is too narrow for hex cells: it gets ribs instead
+        # (see agent/u_arch_ribs.py), or stays unhollowed when that cannot be done.
         if _is_u_arch_from_low_sections(input_mesh):
-            _complete_as_no_hollow(
-                job_id, job_dir, input_path, output_dir, status_data, total_steps,
-                reason="Pre-hollow: U-arch detected, skipping hollow processing",
+            await _run_u_arch_rib_path(
+                job_id, job_dir, input_path, input_mesh, output_dir, status_data, total_steps,
+                hollowing_min_thickness=hollowing_min_thickness,
+                hollowing_quality=hollowing_quality,
+                bottom_z_threshold=bottom_z_threshold,
+                extension_distance=extension_distance,
+                hex_cell_radius=hex_cell_radius,
+                hex_wall_thickness=hex_wall_thickness,
+                drain_hole_radius=drain_hole_radius,
             )
             return
 
