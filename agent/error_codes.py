@@ -137,13 +137,6 @@ _GENERIC: Tuple[ErrorCodeSpec, ...] = (
         owner="python",
         note="寫入請求的 Origin 不在 CORS 白名單",
     ),
-    ErrorCodeSpec(
-        code="PAYLOAD_TOO_LARGE",
-        http_status=413,
-        retryable=False,
-        owner="python",
-        note="寫入請求 Content-Length 超過 550MB 上限",
-    ),
 )
 
 # ─── model / mesh preprocessing codes ──────────────────────────────────────────

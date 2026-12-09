@@ -37,8 +37,8 @@ import pytest
 
 from agent.error_codes import ALL, ErrorCodeSpec
 
-EXPECTED_TOTAL = 38
-EXPECTED_OWNER_COUNTS = collections.Counter({"engine": 16, "python": 22})
+EXPECTED_TOTAL = 37
+EXPECTED_OWNER_COUNTS = collections.Counter({"engine": 16, "python": 21})
 
 
 class TestRegistryShape:
