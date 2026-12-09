@@ -146,6 +146,25 @@ def test_side_drains_go_through_the_shell_away_from_ribs():
     assert 1 <= rc.side_drains <= u_arch_ribs.SIDE_DRAIN_MAX
 
 
+def _cylinder_axis(cyl):
+    """A lying drain cylinder's axis: the normal shared by its cap's faces."""
+    normals, counts = np.unique(np.round(cyl.face_normals, 4), axis=0, return_counts=True)
+    return normals[np.argmax(counts)][:2]
+
+
+def test_side_drains_are_drilled_square_to_the_shell():
+    """Each shell drain's axis is along the outer surface's normal where it comes
+    out; on the horseshoe that is radial, on either arc."""
+    cells = u_arch_ribs.layout_ribs(_horseshoe_polygon(R_MID - 3, R_MID + 3, CAVITY_SPAN_DEG), gap_max=5.0).cells
+    drains = u_arch_ribs.side_drain_meshes(_model(), cells, radius=1.5, bottom_z=0.0)
+    assert drains
+    for cyl in drains:
+        centre = cyl.bounds.mean(axis=0)[:2]
+        radial = centre / np.linalg.norm(centre)
+        tilt = math.degrees(math.acos(min(1.0, abs(float(np.dot(_cylinder_axis(cyl), radial))))))
+        assert tilt <= 3.0
+
+
 def test_no_rib_cut_when_the_cavity_has_no_room():
     model = _model()
     sliver = _horseshoe(R_MID - 0.05, R_MID + 0.05, -7.0, 11.0)

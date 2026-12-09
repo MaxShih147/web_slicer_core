@@ -198,6 +198,20 @@ def _wall_tangent(poly, q):
     return t / np.linalg.norm(t)
 
 
+def _ring_normal(ring, q):
+    """Unit normal of a ring near q, from the chord over +/- TANGENT_MM."""
+    from shapely.geometry import Point
+
+    s = ring.project(Point(q))
+    a = np.asarray(ring.interpolate((s - TANGENT_MM) % ring.length).coords[0])
+    b = np.asarray(ring.interpolate((s + TANGENT_MM) % ring.length).coords[0])
+    t = b - a
+    n = np.linalg.norm(t)
+    if n < 1e-9:
+        return None
+    return np.array([-t[1], t[0]]) / n
+
+
 def _frame(line, s):
     """Point, unit direction and left normal of the centreline at arclength s."""
     p = np.asarray(line.interpolate(s).coords[0])
@@ -403,11 +417,20 @@ def side_drain_meshes(outer_shell: trimesh.Trimesh, cells, radius: float, bottom
         if not pts:
             continue
         exit_pt = min(pts, key=lambda q: np.linalg.norm(q - centre))
-        depth = float(np.linalg.norm(exit_pt - centre))
-        mid = (centre + exit_pt) / 2.0
+        # Drill square to the shell where the hole comes out, not along the
+        # cell's own direction, which leans whenever the cell is lopsided.
+        axis = _ring_normal(shell.exterior, exit_pt)
+        if axis is None:
+            axis = direction
+        elif np.dot(axis, direction) < 0:
+            axis = -axis
+        depth = float(np.dot(exit_pt - centre, axis))
+        if depth <= 0:
+            continue
+        mid = exit_pt - axis * (depth / 2.0)
         if any(np.linalg.norm(mid - m) < min_spacing for m in placed):
             continue
-        out.append(_lying_cylinder(mid, direction, bottom_z, radius, depth + 0.7))
+        out.append(_lying_cylinder(mid, axis, bottom_z, radius, depth + 0.7))
         placed.append(mid)
     return out
 
