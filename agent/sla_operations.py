@@ -85,6 +85,11 @@ SUPPORT_DETECTION_LAYER_HEIGHT = 0.15
 # up, and never below 120 s: support 52.6 s, hollow 3.9 s, slicing 21.0 s silent.
 SUPPORT_GENERATION_TIMEOUT_SEC = 300
 HOLLOW_GENERATION_TIMEOUT_SEC = 120
+# Keeping supports out of a guide's drill holes runs BEFORE the support engine and
+# is not part of SUPPORT_GENERATION_TIMEOUT_SEC. Same rule as above: the longest
+# stage measured on 2026-12-09 (10M guide, 173.9 s) x 2.5 x 2, rounded up.
+# The browser's safety net (SILENT_LIMIT_MS in DS-Online) must stay above this.
+GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC = 900
 # Slicing has no total limit (a large model is rightly slow); this is how long
 # the engine may print nothing at all.
 SLICE_STALL_TIMEOUT_SEC = 120
@@ -493,7 +498,20 @@ async def generate_supports(
     # Writes a filtered list to the caller-supplied-points path, which the
     # command below already imports; does nothing at all for a model with no
     # holes in it, and nothing if the setting is off.
-    keepout = await keep_supports_out_of_guide_holes(job_dir, config, input_file)
+    # This stage has a limit of its own: it ran with none, so a guide whose hole
+    # search never ended held the engine queue for good.
+    # ponytail: the limit frees the queue, but a Python step already running in
+    # its thread runs on to its end (the engine sub-run IS killed). Move the
+    # stage to a process of its own if a stuck thread is ever seen.
+    keepout_limit = time_limit(GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC)
+    keepout_started = time.monotonic()
+    try:
+        keepout = await asyncio.wait_for(
+            keep_supports_out_of_guide_holes(job_dir, config, input_file), keepout_limit
+        )
+    except asyncio.TimeoutError:
+        raise EngineTimeoutError(keepout_limit)
+    keepout["seconds"] = round(time.monotonic() - keepout_started, 1)
     # The keep-out writes its own config.ini on the way (the points-only pass
     # runs at the detection layer height), so this one is written again here -
     # the run below has to load the config IT asked for.

@@ -187,6 +187,48 @@ class TestSlicingStall:
         assert _status(job_dir).get("error_code") != "JOB_TIMEOUT"
 
 
+# --- the guide-hole stage of support generation -------------------------------
+
+
+class TestGuideHoleStage:
+    """Keeping supports out of a guide's drill holes runs before the engine, so
+    the engine's limit never covered it: a stage that hung held the queue."""
+
+    def test_the_default_stage_limit_is_900_seconds(self):
+        assert sla_operations.GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC == 900
+
+    def test_a_stage_that_never_ends_reports_timeout(self, job_dir, monkeypatch):
+        async def never_ends(job_dir, config, input_file):
+            await asyncio.sleep(3600)
+
+        async def engine_must_not_run(*args, **kwargs):
+            raise AssertionError("the engine ran after the stage timed out")
+
+        monkeypatch.setattr(sla_operations, "keep_supports_out_of_guide_holes", never_ends)
+        monkeypatch.setattr(sla_operations, "run_prusa_cli", engine_must_not_run)
+        monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, "0.05")
+
+        asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))
+
+        status = _status(job_dir)
+        assert status["status"] == JobStatus.FAILED.value
+        assert status["error_code"] == "JOB_TIMEOUT"
+
+    def test_a_stage_that_ends_in_time_records_how_long_it_took(self, job_dir, monkeypatch):
+        async def quick(job_dir, config, input_file):
+            return {"applied": False}
+
+        seen = {}
+        monkeypatch.setattr(sla_operations, "keep_supports_out_of_guide_holes", quick)
+        _timing_out_cli(monkeypatch, seen)  # stops the run right after the stage
+
+        asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))
+
+        assert seen["timeout_sec"] == 300  # the engine keeps its own limit
+        recorded = json.loads((job_dir / "config.json").read_text())["guide_hole_keepout"]
+        assert recorded["seconds"] >= 0
+
+
 # --- restart clean-up --------------------------------------------------------
 
 
