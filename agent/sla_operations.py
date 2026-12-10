@@ -86,10 +86,11 @@ SUPPORT_DETECTION_LAYER_HEIGHT = 0.15
 SUPPORT_GENERATION_TIMEOUT_SEC = 300
 HOLLOW_GENERATION_TIMEOUT_SEC = 120
 # Keeping supports out of a guide's drill holes runs BEFORE the support engine and
-# is not part of SUPPORT_GENERATION_TIMEOUT_SEC. Same rule as above: the longest
-# stage measured on 2026-12-09 (10M guide, 173.9 s) x 2.5 x 2, rounded up.
+# is not part of SUPPORT_GENERATION_TIMEOUT_SEC. The longest stage measured on
+# 2026-12-09 and 12-10 (10M guide, 175.0 s) x 2.5 (slow machine) x 1.5 (margin,
+# decided 2026-12-10: x 2 held the queue too long), rounded up.
 # The browser's safety net (SILENT_LIMIT_MS in DS-Online) must stay above this.
-GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC = 900
+GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC = 660
 # Slicing has no total limit (a large model is rightly slow); this is how long
 # the engine may print nothing at all.
 SLICE_STALL_TIMEOUT_SEC = 120

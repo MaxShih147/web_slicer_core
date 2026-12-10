@@ -194,8 +194,8 @@ class TestGuideHoleStage:
     """Keeping supports out of a guide's drill holes runs before the engine, so
     the engine's limit never covered it: a stage that hung held the queue."""
 
-    def test_the_default_stage_limit_is_900_seconds(self):
-        assert sla_operations.GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC == 900
+    def test_the_default_stage_limit_is_660_seconds(self):
+        assert sla_operations.GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC == 660
 
     def test_a_stage_that_never_ends_reports_timeout(self, job_dir, monkeypatch):
         async def never_ends(job_dir, config, input_file):
