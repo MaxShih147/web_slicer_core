@@ -110,3 +110,54 @@ class TestExecuteMergeStrategy:
             "gray_level", "blur",
         ):
             assert getattr(new_sla, field) == getattr(old_sla, field), f"欄位 {field} 不一致"
+
+
+def _mechado_with_compensation():
+    """`_mechado()` 加上前端會送的 7 個尺寸補償鍵（不改動 `_mechado()` 本身）。"""
+    mechado = _mechado()
+    mechado["Print"].update({
+        "Shrinkage Compensation X": 100.4,
+        "Shrinkage Compensation Y": 100.4,
+        "Shrinkage Compensation Z": 100,
+        "Tolerance Compensation A": -0.05,
+        "Tolerance Compensation B": 0.02,
+        "Bottom Tolerance Compensation A": -0.04,
+        "Bottom Tolerance Compensation B": 0.03,
+    })
+    return mechado
+
+
+class TestCompensationReachesEngineConfig:
+    """mechado-dimension-compensation：補償值經合併後真的寫進引擎的 config.ini。"""
+
+    def test_seven_keys_written_to_config_ini(self, tmp_path):
+        from agent.sla_operations import generate_config_ini
+
+        sla = _build_sla_config(_mechado_with_compensation(), snake_config=None)
+        ini_path = tmp_path / "config.ini"
+        generate_config_ini(sla, ini_path)
+        lines = ini_path.read_text().splitlines()
+
+        for expected in (
+            "shrinkage_compensation = 1",
+            "tolerance_compensation = 1",
+            "bottom_tolerance_compensation = 1",
+            "shrinkage_compensation_x = 100.4",
+            "shrinkage_compensation_y = 100.4",
+            "shrinkage_compensation_z = 100.0",
+            "tolerance_compensation_a = -0.05",
+            "tolerance_compensation_b = 0.02",
+            "bottom_tolerance_compensation_a = -0.04",
+            "bottom_tolerance_compensation_b = 0.03",
+        ):
+            assert expected in lines, f"config.ini 缺少 `{expected}`"
+
+    def test_snake_switch_overrides_auto_enabled_switch(self):
+        """design D3：snake config 明確送 False 時，蓋掉從 mechado 自動打開的開關。"""
+        sla = _build_sla_config(
+            _mechado_with_compensation(),
+            snake_config={"shrinkage_compensation": False},
+        )
+        assert sla.shrinkage_compensation is False
+        assert sla.shrinkage_compensation_x == 100.4   # 數值仍取 mechado
+        assert sla.tolerance_compensation is True      # 其他組不受影響

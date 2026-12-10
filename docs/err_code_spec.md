@@ -141,6 +141,7 @@ hand-maintained prose and is left untouched by --write. -->
 - JOB_ALREADY_EXECUTED // job 已執行，不在 pending 狀態
 - MODEL_NOT_FOUND // 這個 job id 沒有模型
 - INVALID_MODEL // 模型 data 無效
+- SHRINKAGE_COMPENSATION_INVALID // 收縮補償打開且任一軸為 0%（execute 開始切片前檢查）
 - INTERNAL_ERROR
 
 **切片失敗（背景執行，透過 `GET /api/v2/slices/{job_id}` 輪詢時以 HTTP 200 + `success:false` 回傳具體 code）：**

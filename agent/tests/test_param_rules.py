@@ -41,7 +41,7 @@ import math
 import pytest
 
 from agent.models import SLAConfig
-from agent.param_rules import RULES, evaluate, rules_for
+from agent.param_rules import RULES, check_shrinkage_compensation, evaluate, rules_for
 
 
 def _params(**overrides):
@@ -321,6 +321,30 @@ class TestD9ShrinkageCompensationInvalid:
         params = _params(shrinkage_compensation=True, **{axis: 0.0})
         problems = evaluate("support", params)
         assert "SHRINKAGE_COMPENSATION_INVALID" in _codes(problems)
+
+
+class TestCheckShrinkageCompensationPublic:
+    """mechado-dimension-compensation D4：execute 只跑 D9 這一條規則的公開入口。"""
+
+    def test_disabled_returns_none(self):
+        params = _params(shrinkage_compensation=False, shrinkage_compensation_x=0.0)
+        assert check_shrinkage_compensation(params) is None
+
+    def test_enabled_with_zero_x_returns_problem(self):
+        params = _params(shrinkage_compensation=True, shrinkage_compensation_x=0.0)
+        problem = check_shrinkage_compensation(params)
+        assert problem is not None
+        assert problem.code == "SHRINKAGE_COMPENSATION_INVALID"
+        assert problem.fields == ("shrinkage_compensation_x",)
+
+    def test_enabled_with_nonzero_axes_returns_none(self):
+        params = _params(
+            shrinkage_compensation=True,
+            shrinkage_compensation_x=100.4,
+            shrinkage_compensation_y=100.4,
+            shrinkage_compensation_z=100.0,
+        )
+        assert check_shrinkage_compensation(params) is None
 
 
 class TestAllParamsLegalPasses:

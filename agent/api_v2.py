@@ -1043,6 +1043,24 @@ async def execute_slice_job(
         raise model_not_found("No models have been added to this job")
 
     try:
+        config = pending["config"]
+        # Build and check the slicing config BEFORE create_job, so a rejected
+        # config leaves no empty job directory and the pending job stays
+        # (mechado-dimension-compensation D4). _inject_retract_overrides only
+        # touches the in-memory dict (it skips keys already present, so a
+        # retry is harmless) and must run before _build_sla_config, whose
+        # mechado extraction reads the retract keys it fills in.
+        prz_cfg = pending.get("prz_config")
+        if prz_cfg is not None:
+            _inject_retract_overrides(prz_cfg)
+        sla_config = _build_sla_config(prz_cfg, config, pending.get("center"))
+        # Mechado-supplied shrinkage never passes through PUT /config's
+        # param_rules check, so run that one rule here (not the full evaluate()).
+        if sla_config is not None:
+            problem = param_rules.check_shrinkage_compensation(sla_config.model_dump())
+            if problem is not None:
+                raise _ERROR_CODE_FACTORIES[problem.code](problem.suggestion)
+
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
         _save_model_to_job(pending["models"][0], input_path)
@@ -1060,17 +1078,14 @@ async def execute_slice_job(
         prior_blob = pending.get("prior_supports")
         if prior_blob is not None:
             write_prior_supports_input(job_dir, prior_blob)
-        config = pending["config"]
         # Persist the Mechado prz_config (NOT the snake_case slicing config) so
         # run_slicing computes the PRZ physical print time from the same source
-        # as the PRZ download path. Apply the same _inject_retract_overrides
-        # pre-process as the download path for bit-wise consistency (design D5).
-        prz_cfg = pending.get("prz_config")
+        # as the PRZ download path. It already went through the same
+        # _inject_retract_overrides pre-process as the download path above, for
+        # bit-wise consistency (design D5).
         if prz_cfg is not None:
-            _inject_retract_overrides(prz_cfg)
             with open(job_dir / "prz_config.json", "w") as f:
                 json.dump(prz_cfg, f)
-        sla_config = _build_sla_config(prz_cfg, config, pending.get("center"))
         del _pending_jobs[job_id]
         _discard_spool(job_id)
         background_tasks.add_task(run_slicing, job_id, sla_config)
@@ -2828,6 +2843,28 @@ def _convert_v2_config_to_sla(config: Dict[str, Any]) -> Optional[SLAConfig]:
     return None
 
 
+# 尺寸補償分組對照表：(開關欄位, {mechado Print 鍵: SLAConfig 欄位})。
+# 前端不送開關鍵；某組只要寫入任一個非 None 值，就打開該組開關。
+# 數值照原樣傳遞：倍率已是百分比，偏移正負號與引擎語意一致，不換算、不翻轉。
+_MECHADO_COMPENSATION_GROUPS: Tuple[Tuple[str, Dict[str, str]], ...] = (
+    ("shrinkage_compensation", {
+        "Shrinkage Compensation X": "shrinkage_compensation_x",
+        "Shrinkage Compensation Y": "shrinkage_compensation_y",
+        "Shrinkage Compensation Z": "shrinkage_compensation_z",
+    }),
+    # A = 內徑（a > 0 孔變小）、B = 外徑（b > 0 外輪廓變大），單位 mm。
+    ("tolerance_compensation", {
+        "Tolerance Compensation A": "tolerance_compensation_a",
+        "Tolerance Compensation B": "tolerance_compensation_b",
+    }),
+    # 底部層的層數沿用 `Print."Bottom Layer Count"`（上方已萃取為 bottom_layer_count）。
+    ("bottom_tolerance_compensation", {
+        "Bottom Tolerance Compensation A": "bottom_tolerance_compensation_a",
+        "Bottom Tolerance Compensation B": "bottom_tolerance_compensation_b",
+    }),
+)
+
+
 def _extract_sla_from_mechado(
     mechado: Dict[str, Any],
     center: Optional[List[float]] = None,
@@ -2849,6 +2886,11 @@ def _extract_sla_from_mechado(
       - `blur` 額外受 `Advanced."Image Blur"` 開關閘控（見 `_gate_blur`）。開關與刻度
         正交：閘控只決定要不要套用，不改變強度值本身。
       - `printer_model` 取自 `Machine.machine_type`（前端不另傳）。
+      - 尺寸補償（見 `_MECHADO_COMPENSATION_GROUPS`）：`Print."Shrinkage
+        Compensation X/Y/Z"`（百分比）、`"Tolerance Compensation A/B"` 與
+        `"Bottom Tolerance Compensation A/B"`（mm）照原樣複製，不換算、不翻轉正負號。
+        某組收到任一個非 None 值，就打開該組開關；mechado 中的開關鍵不讀。
+        沒收到時開關維持 SLAConfig 預設（關閉）。
       - 任一來源欄位缺失時，留給 SLAConfig 預設值，不拋錯（僅記 log）。
 
     NOTE: 萃取出的 `anti_aliasing_level` 為切片控制值（Prusa 刻度 0/1/2），僅供
@@ -2891,6 +2933,17 @@ def _extract_sla_from_mechado(
     put("bottom_layer_count", print_c.get("Bottom Layer Count"))
     for sla_key, mechado_key in _SLA_RETRACT_TO_MECHADO.items():
         put(sla_key, print_c.get(mechado_key))
+
+    # ── 尺寸補償：收到某組任一個非 None 值 → 打開該組開關 ────────────────
+    for switch_key, key_map in _MECHADO_COMPENSATION_GROUPS:
+        received = False
+        for mechado_key, sla_key in key_map.items():
+            val = print_c.get(mechado_key)
+            if val is not None:
+                put(sla_key, val)
+                received = True
+        if received:
+            out[switch_key] = True
 
     # ── center：相對位移 → 絕對座標（依賴正確的 display_width/height）─────
     if isinstance(center, list) and len(center) >= 2:
