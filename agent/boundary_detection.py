@@ -1078,7 +1078,6 @@ def apply_boundary_then_base(
     smoothed_points: list[list[float]],
     elevation: float = 0.1,
     chamfer: bool = False,
-    skip_orient: bool = True,
     falloff_rings: int = 3,
 ) -> bytes:
     """
@@ -1093,85 +1092,7 @@ def apply_boundary_then_base(
     mesh = clean_mesh(load_mesh(mesh_path))
     mesh = _apply_boundary_core(mesh, original_points, smoothed_points, falloff_rings)
     mesh.vertices = mesh.vertices.astype(np.float32).astype(np.float64)
-    return generate_base(mesh=mesh, elevation=elevation, chamfer=chamfer, skip_orient=skip_orient)
-
-
-# ---------- Auto-Orient ----------
-
-def _compute_boundary_plane_normal(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Compute the plane normal of a boundary loop via PCA.
-
-    Returns:
-        (normal, centroid) — normal is the eigenvector with smallest eigenvalue.
-    """
-    centroid = points.mean(axis=0)
-    centered = points - centroid
-    cov = centered.T @ centered
-    eigenvalues, eigenvectors = np.linalg.eigh(cov)
-    # Smallest eigenvalue = normal direction
-    normal = eigenvectors[:, 0]
-    return normal, centroid
-
-
-def auto_orient_mesh(
-    mesh: trimesh.Trimesh,
-    boundary_points: np.ndarray,
-) -> trimesh.Trimesh:
-    """
-    Rotate mesh so the main boundary opening faces downward (-Z).
-
-    Uses PCA on boundary loop to find the plane normal, determines
-    which side the mesh body is on, then rotates so the opening
-    points in -Z direction.
-
-    Args:
-        mesh: The mesh to orient.
-        boundary_points: (N, 3) main boundary loop points.
-
-    Returns:
-        The mesh (modified in-place) after rotation.
-    """
-    from scipy.spatial.transform import Rotation
-
-    normal, boundary_centroid = _compute_boundary_plane_normal(boundary_points)
-
-    # Normal should point outward (away from mesh body, through the opening).
-    # Compare with vector from boundary centroid to mesh centroid.
-    mesh_centroid = mesh.vertices.mean(axis=0)
-    to_mesh = mesh_centroid - boundary_centroid
-
-    if np.dot(normal, to_mesh) > 0:
-        # Normal points toward mesh body — flip it
-        normal = -normal
-
-    # Target: opening faces -Z
-    target = np.array([0.0, 0.0, -1.0])
-
-    dot = np.dot(normal, target)
-    if dot > 0.9999:
-        # Already facing down
-        return mesh
-
-    if dot < -0.9999:
-        # Exactly opposite — rotate 180° around X
-        rot = Rotation.from_rotvec([np.pi, 0, 0])
-    else:
-        axis = np.cross(normal, target)
-        axis = axis / np.linalg.norm(axis)
-        angle = np.arccos(np.clip(dot, -1.0, 1.0))
-        rot = Rotation.from_rotvec(axis * angle)
-
-    # Rotate around mesh centroid so model stays centered
-    vertices = mesh.vertices - mesh_centroid
-    vertices = rot.apply(vertices)
-    vertices += mesh_centroid
-    mesh.vertices = vertices
-
-    # Shift so bottom sits on Z=0
-    mesh.vertices[:, 2] -= mesh.vertices[:, 2].min()
-
-    return mesh
+    return generate_base(mesh=mesh, elevation=elevation, chamfer=chamfer)
 
 
 # ---------- Base Generation ----------
@@ -1180,15 +1101,17 @@ def generate_base(
     mesh_path: "str | Path | None" = None,
     elevation: float = 0.0,
     chamfer: bool = False,
-    skip_orient: bool = False,
     mesh: "trimesh.Trimesh | None" = None,
 ) -> bytes:
     """
     Generate a base for a dental mesh.
 
-    1. Load mesh, detect boundary, auto-orient so opening faces down
+    The mesh arrives already oriented, opening down: the front end turns it
+    before it sends it, and this function does not turn it again.
+
+    1. Load mesh, detect boundary
     2. Lift mesh by elevation (gap between model bottom and platform)
-    3. Re-detect boundary after orientation
+    3. Re-detect boundary after the lift
     4. Create wall mesh: triangulate between boundary loop and its Z-projection
     5. Create bottom face: earcut triangulate the projected 2D polygon
     6. Merge original + wall + bottom into one mesh
@@ -1210,7 +1133,7 @@ def generate_base(
         mesh = clean_mesh(mesh)
         _mark("clean")
 
-    # Detect boundary for orientation
+    # Detect boundary
     boundary_edges = extract_boundary_edges(mesh)
     loops = build_boundary_loops(mesh, boundary_edges)
     if not loops:
@@ -1223,10 +1146,6 @@ def generate_base(
     if os.environ.get("BASE_GEN_WALL_DIAG"):
         _dump_boundary_pts(loops[0].points, "b1_frontend")
 
-    # Auto-orient using main boundary loop (skip if frontend already oriented)
-    if not skip_orient:
-        mesh = auto_orient_mesh(mesh, loops[0].points)
-
     # Ensure bottom sits at Z=0
     z_min = mesh.vertices[:, 2].min()
     mesh.vertices[:, 2] -= z_min
@@ -1236,9 +1155,9 @@ def generate_base(
     effective_elevation = max(elevation, min_elevation)
     mesh.vertices[:, 2] += effective_elevation
 
-    _mark("orient+lift")
+    _mark("lift")
 
-    # Re-detect boundary on the oriented mesh to get updated points
+    # Re-detect boundary on the lifted mesh to get updated points
     # Use aggressive vertex merge to handle trimmed meshes (split vertices may differ slightly)
     _merge_diag = os.environ.get("BASE_GEN_WALL_DIAG")
     if _merge_diag:
