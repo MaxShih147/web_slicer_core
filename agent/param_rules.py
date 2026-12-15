@@ -322,6 +322,17 @@ def evaluate(
     return problems
 
 
+def check_shrinkage_compensation(params: dict) -> Optional[Problem]:
+    """Run only the D9 rule (SHRINKAGE_COMPENSATION_INVALID) against `params`.
+
+    For execute (mechado-dimension-compensation D4): mechado-supplied
+    shrinkage values never pass through PUT /config, and execute must not run
+    the full `evaluate()` (other rules need inputs it doesn't have). Same rule
+    function as `_D9_RULE`, so there is one definition of "0% is invalid".
+    """
+    return _D9_RULE.check(params, {})
+
+
 def compute_clamps(raw_params: dict) -> list:
     """Fields the backend or engine will silently rewrite, with their original
     and effective values (design.md D5) — computed from RAW (pre-validation)

@@ -12,7 +12,11 @@ Tests for _extract_sla_from_mechado — optimize-slice-config-flow 階段 1 & 2�
 
 import pytest
 
-from agent.api_v2 import _convert_v2_config_to_sla, _extract_sla_from_mechado
+from agent.api_v2 import (
+    _build_sla_config,
+    _convert_v2_config_to_sla,
+    _extract_sla_from_mechado,
+)
 from agent.models import SLAConfig
 
 
@@ -274,3 +278,110 @@ class TestBlurSwitchGatingLegacyFlatConfig:
         flat_sla = _convert_v2_config_to_sla(flat)
 
         assert SLAConfig(**mechado_out).blur == flat_sla.blur
+
+# ── 尺寸補償（mechado-dimension-compensation）─────────────────────────────
+
+
+def _mechado_with_print(**print_keys):
+    """標準 mechado，`Print` 區段再加上指定的鍵（鍵名照前端原樣，含空白）。"""
+    mechado = _make_mechado(
+        "sonic_4k_2022", [3840, 2160], [0.0, 0.0, 134.0, 75.0],
+        0.05, True, 2, 0, 1,
+    )
+    mechado["Print"].update(print_keys)
+    return mechado
+
+
+def _sla(print_keys):
+    """用 `_build_sla_config(mechado, None)` 組出最終 SLAConfig（和 execute 同一條路）。"""
+    return _build_sla_config(_mechado_with_print(**print_keys), None)
+
+
+class TestShrinkageCompensation:
+    """spec「從 mechado 萃取收縮補償並自動打開開關」。"""
+
+    def test_all_three_axes(self):
+        sla = _sla({
+            "Shrinkage Compensation X": 100.4,
+            "Shrinkage Compensation Y": 100.4,
+            "Shrinkage Compensation Z": 100,
+        })
+        assert sla.shrinkage_compensation is True
+        assert sla.shrinkage_compensation_x == 100.4
+        assert sla.shrinkage_compensation_y == 100.4
+        assert sla.shrinkage_compensation_z == 100
+
+    def test_only_z(self):
+        sla = _sla({"Shrinkage Compensation Z": 99.5})
+        assert sla.shrinkage_compensation is True
+        assert sla.shrinkage_compensation_z == 99.5
+        assert sla.shrinkage_compensation_x == 100
+        assert sla.shrinkage_compensation_y == 100
+
+    def test_neutral_values_still_enable(self):
+        sla = _sla({
+            "Shrinkage Compensation X": 100,
+            "Shrinkage Compensation Y": 100,
+            "Shrinkage Compensation Z": 100,
+        })
+        assert sla.shrinkage_compensation is True
+        assert (sla.shrinkage_compensation_x, sla.shrinkage_compensation_y,
+                sla.shrinkage_compensation_z) == (100, 100, 100)
+
+
+class TestToleranceCompensation:
+    """spec「從 mechado 萃取一般層／底部層公差補償並自動打開開關」。"""
+
+    def test_normal_a_and_b_keep_sign(self):
+        sla = _sla({
+            "Tolerance Compensation A": -0.05,
+            "Tolerance Compensation B": 0.02,
+        })
+        assert sla.tolerance_compensation is True
+        assert sla.tolerance_compensation_a == -0.05
+        assert sla.tolerance_compensation_b == 0.02
+
+    def test_normal_only_b(self):
+        sla = _sla({"Tolerance Compensation B": 0.1})
+        assert sla.tolerance_compensation is True
+        assert sla.tolerance_compensation_a == 0
+        assert sla.tolerance_compensation_b == 0.1
+
+    def test_bottom_a_and_b_with_layer_count(self):
+        sla = _sla({
+            "Bottom Tolerance Compensation A": -0.04,
+            "Bottom Tolerance Compensation B": 0.03,
+            "Bottom Layer Count": 4,
+        })
+        assert sla.bottom_tolerance_compensation is True
+        assert sla.bottom_tolerance_compensation_a == -0.04
+        assert sla.bottom_tolerance_compensation_b == 0.03
+        assert sla.bottom_layer_count == 4
+
+    def test_bottom_only_leaves_normal_switch_off(self):
+        sla = _sla({"Bottom Tolerance Compensation B": 0.03})
+        assert sla.bottom_tolerance_compensation is True
+        assert sla.tolerance_compensation is False
+
+
+class TestCompensationAbsentOrNull:
+    """spec「沒收到補償鍵時維持關閉」：開關只由數值鍵決定。"""
+
+    def test_no_keys_keeps_all_switches_off(self):
+        sla = _sla({})
+        assert sla.shrinkage_compensation is False
+        assert sla.tolerance_compensation is False
+        assert sla.bottom_tolerance_compensation is False
+
+    def test_null_value_counts_as_absent(self):
+        sla = _sla({"Shrinkage Compensation X": None})
+        assert sla.shrinkage_compensation is False
+        assert sla.shrinkage_compensation_x == 100
+
+    def test_mechado_switch_key_is_ignored(self):
+        sla = _sla({
+            "Shrinkage Compensation": False,
+            "Shrinkage Compensation X": 100.4,
+        })
+        assert sla.shrinkage_compensation is True
+        assert sla.shrinkage_compensation_x == 100.4

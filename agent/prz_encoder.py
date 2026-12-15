@@ -420,6 +420,13 @@ def _to_mm_per_sec(v_mm_per_min: float) -> float:
     return v_mm_per_min / 60.0 if v_mm_per_min else 0.0
 
 
+# SYNC: DS-Online (front end) has a JS copy of this print-time formula in
+# src/services/printTimeEstimate.js, used for the pre-slice estimate in the
+# slice summary. When changing _compute_print_time, _resolve_timing_values,
+# _resolve_retract_pair, _get_float / _get_float_opt / _get_int, the
+# PrzPrintTimingConfig defaults or _extract_prz_timing_config (agent/models.py),
+# or resolve_estimated_print_time (agent/jobs.py), update that file and its
+# tests (src/services/__tests__/printTimeEstimate.test.js) to match.
 def _compute_print_time(
     config: dict,
     total_layers: int,

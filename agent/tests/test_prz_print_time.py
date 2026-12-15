@@ -144,7 +144,10 @@ def test_6_11_single_normal_layer_full_params():
     # motion params (all speeds in mm/min):
     # lift1: 5mm @ 60 mm/min → 5/(60/60) = 5.0 sec
     # lift2: 2mm @ 120 mm/min → 2/(120/60) = 1.0 sec
-    # Case 2 (only Retract Distance set): retract=4mm, drop2=max(0,5+2-4)=3mm
+    # Case 1 (only Retract Second Distance set, the key DS-Online sends):
+    #   drop2=3mm, retract=max(0,5+2-3)=4mm  (lift total 7 = retract total 7)
+    # (Before 1b1665f this test set only Retract Distance=4; since then Case 2
+    #  keeps drop2=0, which gives 11.0 and no longer matched the 14.0 below.)
     # retract: 4mm @ 120 mm/min → 4/(120/60) = 2.0 sec
     # drop2: 3mm @ 60 mm/min → 3/(60/60) = 3.0 sec
     # exposure = 3.0
@@ -162,7 +165,7 @@ def test_6_11_single_normal_layer_full_params():
             "Lifting Speed": 60.0,
             "Lifting Second Distance": 2.0,
             "Lifting Second Speed": 120.0,
-            "Retract Distance": 4.0,            # Case 2: retract=4, drop2=3
+            "Retract Second Distance": 3.0,     # Case 1: drop2=3, retract=4
             "Normal Retract Speed": 120.0,
             "Normal Retract Second Speed": 60.0,
         },
