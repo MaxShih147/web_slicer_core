@@ -98,6 +98,7 @@ from .sla_operations import (
     write_prior_supports_input,
     write_support_points_input,
 )
+from .stl_io import INDEXED_SUFFIX, indexed_to_stl_bytes, is_indexed_mesh, parse_indexed_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -317,6 +318,20 @@ def _stl_problem(content: bytes) -> Optional[str]:
     return None
 
 
+_MODEL_SUFFIXES = (".stl", INDEXED_SUFFIX)
+
+
+def _validate_model_bytes(content: bytes, field: str = "model") -> None:
+    """Raise invalid_model unless *content* is a sound indexed mesh or STL."""
+    if not is_indexed_mesh(content):
+        _validate_stl_bytes(content, field)
+        return
+    try:
+        parse_indexed_mesh(content)
+    except ValueError as exc:
+        raise invalid_model(f"{field} content is corrupted or format is invalid: {exc}")
+
+
 def _validate_stl_bytes(content: bytes, field: str = "model") -> None:
     """Raise invalid_model if *content* is not an STL the engine reads as intended."""
     problem = _stl_problem(content)
@@ -398,6 +413,13 @@ def _save_model_to_job(model_data: dict, input_path) -> None:
             _validate_stl_bytes(content, "model")
         with open(input_path, "wb") as f:
             f.write(content)
+        tables = model_data.get("indexed_data")
+        tables_path = Path(input_path).with_suffix(INDEXED_SUFFIX)
+        # bytes only: JSON from add_models_to_slice_job() cannot hold them.
+        if isinstance(tables, bytes):
+            tables_path.write_bytes(tables)
+        else:
+            tables_path.unlink(missing_ok=True)
     elif "vertices" in model_data:
         raise validation_error("Direct vertex data is not yet supported; please use file upload")
     else:
@@ -421,6 +443,7 @@ def _save_model_to_job(model_data: dict, input_path) -> None:
 # dicts/lists/strings/numbers, so a client cannot forge one through
 # add_models_to_slice_job() and make the agent copy an arbitrary file.
 
+_MODEL_BYTES_KEYS = ("stl_data", "indexed_data")
 PENDING_SPOOL_DIR = JOBS_DIR / ".pending_spool"  # "." is not a job-id character
 _DEFAULT_SPOOL_IDLE_SEC = 600.0
 _SPOOL_SCAN_INTERVAL_SEC = 60.0
@@ -454,7 +477,7 @@ def _release_landed_model(pending: dict, input_path) -> None:
     models = pending.get("models") or []
     if not models or "stl_data" not in models[0]:
         return
-    released = {k: v for k, v in models[0].items() if k != "stl_data"}
+    released = {k: v for k, v in models[0].items() if k not in _MODEL_BYTES_KEYS}
     released["landed"] = _LandedModel(Path(input_path))
     models[0] = released
 
@@ -537,7 +560,9 @@ async def _spool_idle_pending_jobs(now: Optional[float] = None) -> int:
         ):
             _discard_spool(job_id)
             continue
-        replaced = {k: v for k, v in model.items() if k != "stl_data"}
+        # The tables are only a faster copy: an idle job drops them, and the
+        # backend reads the STL instead.
+        replaced = {k: v for k, v in model.items() if k not in _MODEL_BYTES_KEYS}
         replaced["spooled"] = _SpooledModel(path)
         models[0] = replaced
         spooled += 1
@@ -899,8 +924,8 @@ async def upload_model_file(
     if not file or not file.filename:
         raise missing_body("No file provided")
 
-    if not file.filename.lower().endswith(".stl"):
-        raise validation_error("Only .stl files are supported")
+    if not file.filename.lower().endswith(_MODEL_SUFFIXES):
+        raise validation_error(f"Only {' and '.join(_MODEL_SUFFIXES)} files are supported")
 
     try:
         content = await file.read()
@@ -912,16 +937,27 @@ async def upload_model_file(
     if not content:
         raise missing_body("Uploaded file is empty")
 
-    _validate_stl_bytes(content, file.filename)
+    model = {}
+    if is_indexed_mesh(content):
+        # The engine reads STL only, so the job gets one; the tables go beside
+        # it for the steps this backend computes itself (stl_io.backend_copy).
+        model["indexed_data"] = content
+        try:
+            content = await asyncio.to_thread(indexed_to_stl_bytes, content)
+        except ValueError as exc:
+            raise invalid_model(f"{file.filename} content is corrupted or format is invalid: {exc}")
+    else:
+        _validate_stl_bytes(content, file.filename)
 
     model_id = f"file_{len(pending['models'])}"
-    pending["models"].append({
+    model.update({
         "id": model_id,
         "filename": file.filename,
         "stl_data": content,
         "type": "file_upload",
         "validated": True,
     })
+    pending["models"].append(model)
 
     _set_srv_handle(response, started)
     return V2Response(
@@ -1818,8 +1854,8 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
     for f, name in [(mesh_a, "mesh_a"), (mesh_b, "mesh_b")]:
         if not f or not f.filename:
             raise missing_body(f"{name} file is required")
-        if not f.filename.lower().endswith(".stl"):
-            raise validation_error(f"{name} must be an STL file")
+        if not f.filename.lower().endswith(_MODEL_SUFFIXES):
+            raise validation_error(f"{name} must be an STL file or an indexed mesh")
 
     try:
         mesh_a_content = await mesh_a.read()
@@ -1827,16 +1863,19 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
     except Exception as exc:
         raise internal_error(f"Failed to read uploaded files: {exc}")
 
-    _validate_stl_bytes(mesh_a_content, "mesh_a")
-    _validate_stl_bytes(mesh_b_content, "mesh_b")
+    _validate_model_bytes(mesh_a_content, "mesh_a")
+    _validate_model_bytes(mesh_b_content, "mesh_b")
+    suffix_a, suffix_b = (
+        INDEXED_SUFFIX if is_indexed_mesh(c) else ".stl" for c in (mesh_a_content, mesh_b_content)
+    )
 
     try:
         job_id = create_job_id()
         job_dir = create_job(job_id)
         write_job_status(job_id, JobStatus.PROCESSING)
         input_dir = job_dir / "input"
-        mesh_a_path = input_dir / "mesh_a.stl"
-        mesh_b_path = input_dir / "mesh_b.stl"
+        mesh_a_path = input_dir / f"mesh_a{suffix_a}"
+        mesh_b_path = input_dir / f"mesh_b{suffix_b}"
 
         with open(mesh_a_path, "wb") as f:
             f.write(mesh_a_content)
@@ -1848,8 +1887,8 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
         if parent_job_id and job_exists(parent_job_id):
             debug_dir = get_job_dir(parent_job_id) / "debug"
             debug_dir.mkdir(exist_ok=True)
-            shutil.copy2(mesh_a_path, debug_dir / f"step{step}_{operation}_inputA.stl")
-            shutil.copy2(mesh_b_path, debug_dir / f"step{step}_{operation}_inputB.stl")
+            shutil.copy2(mesh_a_path, debug_dir / f"step{step}_{operation}_inputA{suffix_a}")
+            shutil.copy2(mesh_b_path, debug_dir / f"step{step}_{operation}_inputB{suffix_b}")
 
         result = await perform_boolean(job_dir, mesh_a_path, mesh_b_path, bool_op)
     except APIError:
@@ -1864,7 +1903,7 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
         raise boolean_failed(result.error)
 
     if debug_dir and result.boolean_mesh_path and result.boolean_mesh_path.exists():
-        shutil.copy2(result.boolean_mesh_path, debug_dir / f"step{step}_{operation}_output.stl")
+        shutil.copy2(result.boolean_mesh_path, debug_dir / f"step{step}_{operation}_output{suffix_a}")
 
     write_job_status(job_id, JobStatus.COMPLETED)
 
@@ -1874,7 +1913,7 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
         data={
             "jobId": job_id,
             "operation": operation,
-            "resultPath": f"/api/jobs/{job_id}/boolean.stl",
+            "resultPath": f"/api/jobs/{job_id}/boolean{suffix_a}",
         },
     )
 
@@ -2425,8 +2464,8 @@ async def confirm_model_type_endpoint(
     if not file or not file.filename:
         raise missing_body("No file provided")
 
-    if not file.filename.lower().endswith(".stl"):
-        raise validation_error("Only .stl files are supported")
+    if not file.filename.lower().endswith(_MODEL_SUFFIXES):
+        raise validation_error(f"Only {' and '.join(_MODEL_SUFFIXES)} files are supported")
 
     try:
         parsed_target = DentalModelType(target_type)
