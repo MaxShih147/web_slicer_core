@@ -28,6 +28,11 @@ class APIError(Exception):
         self.trace_id = secrets.token_hex(6)  # 12-char hex
         super().__init__(message)
 
+    def __reduce__(self):
+        # Raised in a compute process and re-raised in the agent (compute_process):
+        # the default pickling would call APIError(message) and fail.
+        return (APIError, (self.code, self.message, self.http_status, self.retryable, self.details))
+
     def to_response(self, headers: dict = None) -> JSONResponse:
         data = {
             "retryable": self.retryable,

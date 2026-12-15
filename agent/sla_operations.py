@@ -27,6 +27,7 @@ from typing import Optional, Dict, Any, List, Union
 
 import struct
 
+from .compute_process import run_in_process
 from .config import SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
@@ -500,18 +501,18 @@ async def generate_supports(
     # command below already imports; does nothing at all for a model with no
     # holes in it, and nothing if the setting is off.
     # This stage has a limit of its own: it ran with none, so a guide whose hole
-    # search never ended held the engine queue for good.
-    # ponytail: the limit frees the queue, but a Python step already running in
-    # its thread runs on to its end (the engine sub-run IS killed). Move the
-    # stage to a process of its own if a stuck thread is ever seen.
+    # search never ended held the engine queue for good. It runs in a process of
+    # its own, so at the limit the Python steps are killed along with the engine
+    # sub-run, and the agent keeps answering while a 10M guide is searched.
     keepout_limit = time_limit(GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC)
     keepout_started = time.monotonic()
-    try:
-        keepout = await asyncio.wait_for(
-            keep_supports_out_of_guide_holes(job_dir, config, input_file), keepout_limit
+    if getattr(config, "support_avoid_guide_holes", False):
+        keepout = await run_in_process(
+            _guide_hole_keepout_in_process, job_dir, config, input_file,
+            timeout_sec=keepout_limit,
         )
-    except asyncio.TimeoutError:
-        raise EngineTimeoutError(keepout_limit)
+    else:
+        keepout = {"applied": False}
     keepout["seconds"] = round(time.monotonic() - keepout_started, 1)
     # The keep-out writes its own config.ini on the way (the points-only pass
     # runs at the detection layer height), so this one is written again here -
@@ -610,6 +611,11 @@ async def generate_supports(
         metadata={"config": config.model_dump()},
         classification=classification,
     )
+
+
+def _guide_hole_keepout_in_process(job_dir: Path, config: SLAConfig, input_file: Path) -> Dict[str, Any]:
+    """Entry point of the compute process for the guide-hole stage."""
+    return asyncio.run(keep_supports_out_of_guide_holes(job_dir, config, input_file))
 
 
 async def keep_supports_out_of_guide_holes(
@@ -3162,11 +3168,9 @@ async def perform_boolean(
 
     output_path = output_dir / f"model_boolean_{operation.value}.stl"
 
-    # Run boolean operation in thread pool to avoid blocking the event loop
-    import asyncio
-    loop = asyncio.get_event_loop()
-    success, error, error_code = await loop.run_in_executor(
-        None, boolean_operation, mesh_a_path, mesh_b_path, operation, output_path
+    # In a process of its own: the agent stays responsive and the run can be killed.
+    success, error, error_code = await run_in_process(
+        boolean_operation, mesh_a_path, mesh_b_path, operation, output_path
     )
 
     if not success:

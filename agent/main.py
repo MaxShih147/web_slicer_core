@@ -14,6 +14,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, BackgroundTa
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
+from . import compute_process
 from .config import HOST, PORT, SLICER_ENGINE_CLI, TLS_CERT_PATH, TLS_KEY_PATH
 from .models import JobCreateResponse, JobStatus, JobStatusResponse, SLAConfig
 from .jobs import (
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
 
     t = threading.Thread(target=_preload_heavy_modules, daemon=True)
     t.start()
+    compute_process.warm_up()  # one compute process ready before the first heavy request
     cleanup_task = asyncio.create_task(prz_session_cleanup_loop())
     # agent-large-model-perf D4: spool files outlive no restart -- the pending
     # jobs they belonged to are gone -- then idle jobs spool from here on.

@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import trimesh
 
+from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
 from .jobs import get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
@@ -38,6 +39,7 @@ from .sla_operations import (
     generate_hex_grid,
     generate_hollow,
     load_trimesh,
+    time_limit,
 )
 
 logger = logging.getLogger(__name__)
@@ -958,8 +960,48 @@ async def _run_u_arch_rib_path(
     logger.info(f"[ortho_pipeline:{job_id}] Pipeline completed (U-arch ribs)")
 
 
+# The whole pipeline runs in a process of its own (see compute_process), so the
+# agent keeps answering while it runs and a pipeline that never ends can be
+# killed. The limit is the hollow step's own 120 s plus 120 s for steps 2-10
+# (longest measured 19.9 s x 2.5 slow machine x 2 margin, floor 120 s).
+ORTHO_PIPELINE_TIMEOUT_SEC = 240
+
+
+def _ortho_pipeline_in_process(job_id: str, params: dict) -> None:
+    """Entry point of the compute process."""
+    import asyncio
+
+    asyncio.run(_run_ortho_pipeline_steps(job_id, **params))
+
+
 @serialized_engine_job
-async def run_ortho_pipeline(
+async def run_ortho_pipeline(job_id: str, **params):
+    """Run the ortho pipeline for ``job_id`` in a process of its own.
+
+    Takes the keyword arguments of ``_run_ortho_pipeline_steps``. The steps
+    write the job's status themselves; this only reports what they cannot:
+    the process was killed at its time limit, or died.
+    """
+    try:
+        await run_in_process(
+            _ortho_pipeline_in_process, job_id, params,
+            timeout_sec=time_limit(ORTHO_PIPELINE_TIMEOUT_SEC),
+        )
+    except Exception as e:
+        logger.exception(f"[ortho_pipeline:{job_id}] Pipeline process failed")
+        status_file = get_job_dir(job_id) / "status.json"
+        try:
+            status_data = json.loads(status_file.read_text())
+        except (OSError, ValueError):
+            status_data = {}
+        status_data["status"] = "failed"
+        status_data["error"] = str(e)
+        status_data["error_code"] = "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else None
+        with open(status_file, "w") as f:
+            json.dump(status_data, f)
+
+
+async def _run_ortho_pipeline_steps(
     job_id: str,
     hollowing_min_thickness: float = 3.0,
     hollowing_quality: float = 0.5,
@@ -997,6 +1039,11 @@ async def run_ortho_pipeline(
     status_data: dict = {}
 
     try:
+        # Say "processing" before the pre-clean: on a 5M scan it takes ~19 s, and
+        # until the agent stayed responsive nobody could see the job still said
+        # "pending" (which the page shows as waiting in the queue).
+        _update_progress(job_id, 1, total_steps, "Preparing model...", status_data)
+
         # ===== Pre-clean input for manifold3d =====
         # Repairs legacy base-gen output where the bottom face and wall ring
         # didn't share vertices. No-op on healthy meshes.

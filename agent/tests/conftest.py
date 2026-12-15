@@ -60,3 +60,13 @@ def _no_real_power_throttling(request, monkeypatch):
     monkeypatch.setattr(power_throttling, "disable_execution_throttling", _recording)
     power_throttling._test_calls = calls
     yield
+
+
+@pytest.fixture(autouse=True)
+def _compute_inline(monkeypatch):
+    """Run heavy computations on a thread of the test process, not a process of their own.
+
+    Most tests monkeypatch what a computation calls, and a patch does not cross
+    a process. test_compute_process.py switches this off to test real processes.
+    """
+    monkeypatch.setenv("AGENT_COMPUTE_INLINE", "1")

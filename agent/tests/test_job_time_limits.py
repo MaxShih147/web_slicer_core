@@ -60,6 +60,9 @@ class TestTimeLimitOverride:
         assert time_limit(120) == 120
 
 
+_GUIDE = SLAConfig(supports_enable=True, support_avoid_guide_holes=True)
+
+
 # --- hollow generation -------------------------------------------------------
 
 
@@ -198,18 +201,24 @@ class TestGuideHoleStage:
         assert sla_operations.GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC == 660
 
     def test_a_stage_that_never_ends_reports_timeout(self, job_dir, monkeypatch):
-        async def never_ends(job_dir, config, input_file):
-            await asyncio.sleep(3600)
+        # The stage runs in a compute process, which enforces the limit and kills
+        # it (test_compute_process.py); here: the limit is passed, and the job reports it.
+        seen = {}
+
+        async def killed_at_the_limit(fn, *args, timeout_sec=None):
+            seen["timeout_sec"] = timeout_sec
+            raise EngineTimeoutError(timeout_sec)
 
         async def engine_must_not_run(*args, **kwargs):
             raise AssertionError("the engine ran after the stage timed out")
 
-        monkeypatch.setattr(sla_operations, "keep_supports_out_of_guide_holes", never_ends)
+        monkeypatch.setattr(sla_operations, "run_in_process", killed_at_the_limit)
         monkeypatch.setattr(sla_operations, "run_prusa_cli", engine_must_not_run)
         monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, "0.05")
 
-        asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))
+        asyncio.run(jobs.run_support_generation(JOB, _GUIDE))
 
+        assert seen["timeout_sec"] == 0.05
         status = _status(job_dir)
         assert status["status"] == JobStatus.FAILED.value
         assert status["error_code"] == "JOB_TIMEOUT"
@@ -222,11 +231,57 @@ class TestGuideHoleStage:
         monkeypatch.setattr(sla_operations, "keep_supports_out_of_guide_holes", quick)
         _timing_out_cli(monkeypatch, seen)  # stops the run right after the stage
 
-        asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))
+        asyncio.run(jobs.run_support_generation(JOB, _GUIDE))
 
         assert seen["timeout_sec"] == 300  # the engine keeps its own limit
         recorded = json.loads((job_dir / "config.json").read_text())["guide_hole_keepout"]
         assert recorded["seconds"] >= 0
+
+    def test_a_model_that_is_not_a_guide_starts_no_compute_process(self, job_dir, monkeypatch):
+        async def must_not_run(*args, **kwargs):
+            raise AssertionError("a compute process was started with the setting off")
+
+        seen = {}
+        monkeypatch.setattr(sla_operations, "run_in_process", must_not_run)
+        _timing_out_cli(monkeypatch, seen)
+
+        asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))
+
+        assert seen["timeout_sec"] == 300
+
+
+class TestOrthoPipelineProcess:
+    def test_the_default_limit_is_240_seconds(self):
+        assert ortho_pipeline.ORTHO_PIPELINE_TIMEOUT_SEC == 240
+
+    def test_a_pipeline_killed_at_its_limit_reports_timeout_and_keeps_its_step(self, job_dir, monkeypatch):
+        (job_dir / "status.json").write_text(json.dumps(
+            {"status": "processing", "ortho_progress": {"step": 6, "total_steps": 10}}
+        ))
+
+        async def killed_at_the_limit(fn, *args, timeout_sec=None):
+            raise EngineTimeoutError(timeout_sec)
+
+        monkeypatch.setattr(ortho_pipeline, "run_in_process", killed_at_the_limit)
+
+        asyncio.run(ortho_pipeline.run_ortho_pipeline(JOB))
+
+        status = _status(job_dir)
+        assert status["status"] == JobStatus.FAILED.value
+        assert status["error_code"] == "JOB_TIMEOUT"
+        assert status["ortho_progress"]["step"] == 6
+
+    def test_a_pipeline_whose_process_died_reports_failure(self, job_dir, monkeypatch):
+        async def died(fn, *args, timeout_sec=None):
+            raise RuntimeError("compute process ended without a result")
+
+        monkeypatch.setattr(ortho_pipeline, "run_in_process", died)
+
+        asyncio.run(ortho_pipeline.run_ortho_pipeline(JOB))
+
+        status = _status(job_dir)
+        assert status["status"] == JobStatus.FAILED.value
+        assert status["error_code"] is None
 
 
 # --- restart clean-up --------------------------------------------------------

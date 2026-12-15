@@ -32,6 +32,7 @@ from starlette.concurrency import iterate_in_threadpool
 from .error_codes import ALL as ALL_ERROR_CODES
 from . import param_rules
 from .config import JOBS_DIR
+from .compute_process import run_in_process
 from .errors import (
     APIError,
     boolean_failed,
@@ -1540,6 +1541,22 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
     if hollow_path is None:
         raise model_not_found("Hollow mesh not found for this job")
 
+    moved = await run_in_process(
+        _extend_bottom_file, hollow_path, request.bottom_z_threshold, request.extension_distance
+    )
+
+    return V2Response(
+        success=True,
+        message=f"Extended {moved} vertices by {request.extension_distance}mm",
+        data={"vertices_moved": moved},
+    )
+
+
+def _extend_bottom_file(hollow_path, bottom_z_threshold: float, extension_distance: float) -> int:
+    """Move the hollow's bottom vertices down in place; returns how many moved.
+
+    Runs in a compute process (see compute_process).
+    """
     try:
         triangles = parse_binary_stl(hollow_path)
     except Exception as exc:
@@ -1554,7 +1571,7 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
         for v in [v1, v2, v3]:
             min_z = min(min_z, v[2])
 
-    z1 = min_z + request.bottom_z_threshold
+    z1 = min_z + bottom_z_threshold
 
     # Extend vertices below threshold and recompute normals
     moved_vertices = set()
@@ -1565,7 +1582,7 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
         for v in [v1, v2, v3]:
             if v[2] <= z1:
                 moved_vertices.add(v)
-                verts.append((v[0], v[1], v[2] - request.extension_distance))
+                verts.append((v[0], v[1], v[2] - extension_distance))
             else:
                 verts.append(v)
 
@@ -1590,11 +1607,7 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
     except Exception as exc:
         raise internal_error(f"Failed to write extended hollow mesh: {exc}")
 
-    return V2Response(
-        success=True,
-        message=f"Extended {len(moved_vertices)} vertices by {request.extension_distance}mm",
-        data={"vertices_moved": len(moved_vertices)},
-    )
+    return len(moved_vertices)
 
 
 @router.post("/slices/{job_id}/generate-drain-holes", response_model=V2Response)
@@ -1617,11 +1630,9 @@ async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHol
         raise validation_error("wall_thickness must be >= 0")
 
     try:
-        job_dir = get_job_dir(job_id)
-        output_dir = job_dir / "output"
-        output_dir.mkdir(exist_ok=True)
-
-        mesh = generate_drain_holes(
+        faces = await run_in_process(
+            _drain_holes_file,
+            get_job_dir(job_id) / "output",
             hex_cell_radius=request.hex_cell_radius,
             wall_thickness=request.wall_thickness,
             grid_count=request.grid_count,
@@ -1633,23 +1644,33 @@ async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHol
     except Exception as exc:
         raise internal_error(str(exc))
 
-    if mesh is None:
+    if faces is None:
         raise no_drain_holes()
-
-    try:
-        output_path = output_dir / "model_drain_holes.stl"
-        mesh.export(str(output_path))
-    except Exception as exc:
-        raise internal_error(f"Failed to save drain holes mesh: {exc}")
 
     return V2Response(
         success=True,
-        message=f"Drain holes generated ({len(mesh.faces)} faces)",
+        message=f"Drain holes generated ({faces} faces)",
         data={
             "resultPath": f"/api/jobs/{job_id}/drain_holes.stl",
-            "faces": len(mesh.faces),
+            "faces": faces,
         },
     )
+
+
+def _drain_holes_file(output_dir, **params) -> Optional[int]:
+    """Write model_drain_holes.stl; returns its face count, None if there are no holes.
+
+    Runs in a compute process (see compute_process).
+    """
+    output_dir.mkdir(exist_ok=True)
+    mesh = generate_drain_holes(**params)
+    if mesh is None:
+        return None
+    try:
+        mesh.export(str(output_dir / "model_drain_holes.stl"))
+    except Exception as exc:
+        raise internal_error(f"Failed to save drain holes mesh: {exc}")
+    return len(mesh.faces)
 
 
 @router.post("/slices/{job_id}/generate-hex-grid", response_model=V2Response)
@@ -1682,7 +1703,42 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
         if debug_dir.exists():
             shutil.rmtree(debug_dir)
         debug_dir.mkdir(exist_ok=True)
+    except Exception as exc:
+        raise internal_error(str(exc))
 
+    faces = await run_in_process(
+        _hex_grid_file,
+        job_dir,
+        hollow_path,
+        get_input_model_path(job_id),
+        radius=request.hex_cell_radius,
+        fallback_height=request.fallback_height,
+        pyramid_height=request.pyramid_height,
+        wall_thickness=request.wall_thickness,
+        grid_count=request.grid_count,
+        bottom_z=request.bottom_z,
+    )
+
+    if faces is None:
+        raise no_hex_grid_cells()
+
+    return V2Response(
+        success=True,
+        message=f"Hex grid generated ({faces} faces)",
+        data={
+            "resultPath": f"/api/jobs/{job_id}/hex_grid.stl",
+            "faces": faces,
+        },
+    )
+
+
+def _hex_grid_file(job_dir, hollow_path, input_model_path, **params) -> Optional[int]:
+    """Write model_hex_grid.stl; returns its face count, None if no cell fits.
+
+    Runs in a compute process (see compute_process).
+    """
+    debug_dir = job_dir / "debug"
+    try:
         hollow_mesh = load_trimesh(hollow_path)
     except APIError:
         raise
@@ -1692,7 +1748,6 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
     try:
         # PrusaSlicer centers the model's bounding box at origin before hollowing.
         # Undo this by translating the hollow mesh by the input model's bbox center.
-        input_model_path = get_input_model_path(job_id)
         if input_model_path is not None:
             input_mesh = load_trimesh(input_model_path)
             input_center = (input_mesh.bounds[0] + input_mesh.bounds[1]) / 2
@@ -1701,7 +1756,7 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
 
         logger.info(
             f"generate-hex-grid: hollow bounds={hollow_mesh.bounds.tolist()}, "
-            f"bottom_z={request.bottom_z}"
+            f"bottom_z={params['bottom_z']}"
         )
 
         # Save aligned hollow for frontend use and debug
@@ -1709,38 +1764,21 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
         hollow_mesh.export(str(output_dir / "model_hollow_aligned.stl"))
         hollow_mesh.export(str(debug_dir / "hollow_for_raycasting.stl"))
 
-        mesh = generate_hex_grid(
-            radius=request.hex_cell_radius,
-            fallback_height=request.fallback_height,
-            pyramid_height=request.pyramid_height,
-            wall_thickness=request.wall_thickness,
-            grid_count=request.grid_count,
-            bottom_z=request.bottom_z,
-            hollow_mesh=hollow_mesh,
-        )
+        mesh = generate_hex_grid(hollow_mesh=hollow_mesh, **params)
     except APIError:
         raise
     except Exception as exc:
         raise internal_error(str(exc))
 
     if mesh is None:
-        raise no_hex_grid_cells()
+        return None
 
     try:
-        output_dir = job_dir / "output"
         output_dir.mkdir(exist_ok=True)
         mesh.export(str(output_dir / "model_hex_grid.stl"))
     except Exception as exc:
         raise internal_error(f"Failed to save hex grid mesh: {exc}")
-
-    return V2Response(
-        success=True,
-        message=f"Hex grid generated ({len(mesh.faces)} faces)",
-        data={
-            "resultPath": f"/api/jobs/{job_id}/hex_grid.stl",
-            "faces": len(mesh.faces),
-        },
-    )
+    return len(mesh.faces)
 
 
 @router.post("/boolean")
@@ -2034,7 +2072,7 @@ async def detect_boundary_endpoint(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     try:
-        result = await asyncio.to_thread(detect_boundary, tmp_path)
+        result = await run_in_process(detect_boundary, tmp_path)
     finally:
         import os
         os.unlink(tmp_path)
@@ -2121,7 +2159,7 @@ async def apply_boundary_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await asyncio.to_thread(
+        stl_bytes = await run_in_process(
             apply_boundary_to_mesh,
             tmp_path,
             original_points,
@@ -2162,7 +2200,7 @@ async def generate_base_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await asyncio.to_thread(
+        stl_bytes = await run_in_process(
             generate_base,
             tmp_path,
             elevation=elevation,
@@ -2205,7 +2243,7 @@ async def apply_boundary_and_base_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await asyncio.to_thread(
+        stl_bytes = await run_in_process(
             apply_boundary_then_base,
             tmp_path,
             params["original_points"],
@@ -2223,6 +2261,18 @@ async def apply_boundary_and_base_endpoint(
         media_type="application/octet-stream",
         headers={"Content-Disposition": "attachment; filename=model_with_base.stl"},
     )
+
+
+def _auto_orient_file(path: str, debug: bool) -> dict:
+    """Read the STL and compute the surgical-guide orientation. Runs in a compute process."""
+    import numpy as np
+
+    from .auto_orient_surg_guide import compute_auto_orientation_surg_guide_detail
+
+    mesh = load_trimesh(path)
+    vertices = np.asarray(mesh.vertices, dtype=np.float32)
+    faces = np.asarray(mesh.faces, dtype=np.uint32)
+    return compute_auto_orientation_surg_guide_detail(vertices, faces, False, debug)
 
 
 @router.post("/auto-orient", response_model=V2Response)
@@ -2247,8 +2297,6 @@ async def auto_orient_endpoint(
     import os
     import tempfile
 
-    import numpy as np
-
     if mode != 2:
         return V2Response(
             success=False,
@@ -2260,15 +2308,7 @@ async def auto_orient_endpoint(
         tmp_path = tmp.name
 
     try:
-        mesh = load_trimesh(tmp_path)
-        vertices = np.asarray(mesh.vertices, dtype=np.float32)
-        faces = np.asarray(mesh.faces, dtype=np.uint32)
-
-        from .auto_orient_surg_guide import compute_auto_orientation_surg_guide_detail
-
-        detail = await asyncio.to_thread(
-            compute_auto_orientation_surg_guide_detail, vertices, faces, False, debug
-        )
+        detail = await run_in_process(_auto_orient_file, tmp_path, debug)
     finally:
         os.unlink(tmp_path)
 
@@ -2284,6 +2324,48 @@ async def auto_orient_endpoint(
     return V2Response(success=True, data=data)
 
 
+def _read_model_or_invalid(path: str):
+    try:
+        mesh = load_trimesh(path)
+        if len(mesh.faces) == 0:
+            raise ValueError("empty mesh")
+    except APIError:
+        raise
+    except Exception as exc:
+        raise invalid_model(f"STL content is corrupted or format is invalid: {exc}")
+    return mesh
+
+
+def _classify_file(path: str):
+    """Read the STL and classify it. Runs in a compute process.
+
+    Each step's failure keeps the error code it had: unreadable or empty STL ->
+    INVALID_MODEL, anything the classifier raises -> INTERNAL_ERROR.
+    """
+    from . import model_classifier
+
+    mesh = _read_model_or_invalid(path)
+    try:
+        return model_classifier.classify_dental_model(mesh)
+    except APIError:
+        raise
+    except Exception as exc:
+        raise internal_error(f"Classification failed unexpectedly: {exc}")
+
+
+def _confirm_file(path: str, target) -> bool:
+    """Read the STL and confirm its type. Runs in a compute process; errors as _classify_file."""
+    from . import model_classifier
+
+    mesh = _read_model_or_invalid(path)
+    try:
+        return model_classifier.confirm_dental_model_type(mesh, target)
+    except APIError:
+        raise
+    except Exception as exc:
+        raise internal_error(f"Confirmation failed unexpectedly: {exc}")
+
+
 @router.post("/classify-model", response_model=V2Response)
 async def classify_model_endpoint(file: UploadFile = File(...)):
     """
@@ -2294,8 +2376,6 @@ async def classify_model_endpoint(file: UploadFile = File(...)):
     """
     import os
     import tempfile
-
-    from .model_classifier import classify_dental_model
 
     if not file or not file.filename:
         raise missing_body("No file provided")
@@ -2318,21 +2398,7 @@ async def classify_model_endpoint(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     try:
-        try:
-            mesh = load_trimesh(tmp_path)
-            if len(mesh.faces) == 0:
-                raise ValueError("empty mesh")
-        except APIError:
-            raise
-        except Exception as exc:
-            raise invalid_model(f"STL content is corrupted or format is invalid: {exc}")
-
-        try:
-            model_type = await asyncio.to_thread(classify_dental_model, mesh)
-        except APIError:
-            raise
-        except Exception as exc:
-            raise internal_error(f"Classification failed unexpectedly: {exc}")
+        model_type = await run_in_process(_classify_file, tmp_path)
     finally:
         os.unlink(tmp_path)
 
@@ -2354,7 +2420,7 @@ async def confirm_model_type_endpoint(
     import os
     import tempfile
 
-    from .model_classifier import DentalModelType, confirm_dental_model_type
+    from .model_classifier import DentalModelType
 
     if not file or not file.filename:
         raise missing_body("No file provided")
@@ -2384,30 +2450,11 @@ async def confirm_model_type_endpoint(
         tmp.write(content)
         tmp_path = tmp.name
 
-    # Read and classify in one worker-thread hop: a 5M read alone holds the
-    # thread for seconds, and on the event loop it stalled every other
-    # request (intraoral-scan-confirm-perf D2). Each step's failure keeps the
-    # error code it had: unreadable or empty STL -> INVALID_MODEL, anything
-    # the classifier raises -> INTERNAL_ERROR.
-    def read_and_confirm():
-        try:
-            mesh = load_trimesh(tmp_path)
-            if len(mesh.faces) == 0:
-                raise ValueError("empty mesh")
-        except APIError:
-            raise
-        except Exception as exc:
-            raise invalid_model(f"STL content is corrupted or format is invalid: {exc}")
-
-        try:
-            return confirm_dental_model_type(mesh, parsed_target)
-        except APIError:
-            raise
-        except Exception as exc:
-            raise internal_error(f"Confirmation failed unexpectedly: {exc}")
-
+    # Read and classify in one hop to a compute process: a 5M read alone takes
+    # seconds, and on the event loop it stalled every other request
+    # (intraoral-scan-confirm-perf D2).
     try:
-        confirmed = await asyncio.to_thread(read_and_confirm)
+        confirmed = await run_in_process(_confirm_file, tmp_path, parsed_target)
     finally:
         os.unlink(tmp_path)
 
