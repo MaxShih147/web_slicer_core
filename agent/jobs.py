@@ -1132,13 +1132,13 @@ def get_hex_grid_path(job_id: str) -> Optional[Path]:
     return None
 
 
-def get_boolean_mesh_path(job_id: str) -> Optional[Path]:
-    """Get the path to the boolean result STL file."""
+def get_boolean_mesh_path(job_id: str, suffix: str = ".stl") -> Optional[Path]:
+    """Get the path to the boolean result file (STL unless another *suffix* is asked for)."""
     output_dir = get_job_dir(job_id) / "output"
 
     # Check for any boolean result file
     for op in ["union", "difference", "intersection"]:
-        bool_path = output_dir / f"model_boolean_{op}.stl"
+        bool_path = output_dir / f"model_boolean_{op}{suffix}"
         if bool_path.exists():
             return bool_path
 

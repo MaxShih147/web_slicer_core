@@ -710,8 +710,15 @@ def _fast_load_binary_stl(path: str | Path) -> "trimesh.Trimesh | None":
 
 
 def load_mesh(path: str | Path) -> trimesh.Trimesh:
-    """Load a mesh file (STL/OBJ/PLY) and return as Trimesh."""
-    mesh = _fast_load_binary_stl(path)
+    """Load a mesh file (STL/OBJ/PLY, or the page's two tables) and return as Trimesh."""
+    from .stl_io import is_indexed_mesh, read_indexed_mesh
+
+    if is_indexed_mesh(path):
+        vertices, faces = read_indexed_mesh(path)
+        mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+        mesh.metadata["welded"] = True
+    else:
+        mesh = _fast_load_binary_stl(path)
     if mesh is None:
         mesh = trimesh.load(str(path), force="mesh")
     if not isinstance(mesh, trimesh.Trimesh):
@@ -732,8 +739,9 @@ def clean_mesh(mesh: trimesh.Trimesh, min_component_faces: int = 100) -> trimesh
 
     Does NOT fill holes or modify the main boundary.
     """
-    # Merge duplicate vertices
-    mesh.merge_vertices()
+    # Merge duplicate vertices (read_indexed_mesh has done it already)
+    if not mesh.metadata.pop("welded", False):
+        mesh.merge_vertices()
 
     # Remove degenerate (zero-area) faces
     mask = mesh.area_faces > 0

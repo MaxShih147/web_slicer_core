@@ -275,8 +275,11 @@ def load_trimesh(path) -> "trimesh.Trimesh":
     (intraoral-scan-confirm-perf D1).
     """
     import trimesh
-    from .stl_io import load_binary_stl_mesh
+    from .stl_io import is_indexed_mesh, load_binary_stl_mesh, read_indexed_mesh
 
+    if is_indexed_mesh(path):
+        vertices, faces = read_indexed_mesh(path)
+        return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
     mesh = load_binary_stl_mesh(path)
     if mesh is not None:
         return mesh
@@ -643,11 +646,12 @@ async def keep_supports_out_of_guide_holes(
 
         from .auto_orient_surg_guide import drill_cylinders_for_keepout
         from .guide_hole_keepout import keepout_from_mesh, move_points_off_holes
+        from .stl_io import backend_copy
     except ImportError as exc:                      # pragma: no cover - env only
         logger.warning("[%s] guide hole keep-out unavailable: %s", job_dir.name, exc)
         return report
 
-    mesh = await asyncio.to_thread(load_trimesh, str(input_file))
+    mesh = await asyncio.to_thread(load_trimesh, backend_copy(input_file))
     vertices = np.asarray(mesh.vertices, dtype=np.float32)
     faces = np.asarray(mesh.faces, dtype=np.uint32)
 
@@ -2421,10 +2425,20 @@ def boolean_operation(
         # its own internal repair pipeline.
         import manifold3d
         import numpy as np
-        from .stl_io import merge_triangle_vertices, read_binary_stl_triangles, write_binary_stl
+        from .stl_io import (
+            INDEXED_SUFFIX,
+            is_indexed_mesh,
+            merge_triangle_vertices,
+            read_binary_stl_triangles,
+            read_indexed_mesh,
+            write_binary_stl,
+            write_indexed_mesh,
+        )
 
         def load_trimesh_as_before(path):
             """The pre-numpy load: trimesh.load(process=True), Scene flattened."""
+            if is_indexed_mesh(path):
+                return load_trimesh(path)
             mesh = trimesh.load(str(path))
             if isinstance(mesh, trimesh.Scene):
                 mesh = trimesh.util.concatenate(mesh.dump())
@@ -2437,6 +2451,8 @@ def boolean_operation(
             trimesh.load(process=True) yields (stl_io.merge_triangle_vertices),
             without building a Trimesh. Anything else (ASCII, padded) still
             goes through trimesh.load."""
+            if is_indexed_mesh(path):
+                return (*read_indexed_mesh(path), None)
             tris = read_binary_stl_triangles(path)
             if tris is not None:
                 verts, faces = merge_triangle_vertices(tris)
@@ -2627,7 +2643,8 @@ def boolean_operation(
         _log.info(f"  Result: {len(result_faces)} faces, {len(result_verts)} vertices")
 
         _stage = "writing result"
-        write_binary_stl(output_path, result_verts, result_faces)
+        write = write_indexed_mesh if Path(output_path).suffix == INDEXED_SUFFIX else write_binary_stl
+        write(output_path, result_verts, result_faces)
         return True, None, None
 
     except Exception as e:
@@ -3160,7 +3177,8 @@ async def perform_boolean(
     output_dir = job_dir / "output"
     output_dir.mkdir(exist_ok=True)
 
-    output_path = output_dir / f"model_boolean_{operation.value}.stl"
+    # The result goes back the way the model came: STL or the two tables.
+    output_path = output_dir / f"model_boolean_{operation.value}{mesh_a_path.suffix}"
 
     # Run boolean operation in thread pool to avoid blocking the event loop
     import asyncio

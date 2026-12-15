@@ -39,6 +39,7 @@ from .sla_operations import (
     generate_hollow,
     load_trimesh,
 )
+from .stl_io import backend_copy
 
 logger = logging.getLogger(__name__)
 
@@ -672,9 +673,13 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
 
-    mesh = trimesh.load(str(in_path))
-    if isinstance(mesh, trimesh.Scene):
-        mesh = trimesh.util.concatenate(mesh.dump())
+    source = backend_copy(in_path)
+    if source == Path(in_path):
+        mesh = trimesh.load(str(in_path))
+        if isinstance(mesh, trimesh.Scene):
+            mesh = trimesh.util.concatenate(mesh.dump())
+    else:
+        mesh = load_trimesh(source)
 
     stats = {"zero_area_dropped": 0, "merged_verts": 0, "boundary_welded": 0}
 

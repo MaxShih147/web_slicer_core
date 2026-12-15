@@ -44,6 +44,8 @@ from .api_v2 import (
 from . import power_throttling
 from .cors import cors_origins as _cors_origins, enable_cors as _enable_cors, cors_headers_for_request
 from .origin_write_guard import OriginWriteGuardMiddleware
+from .errors import file_not_found, job_not_found
+from .stl_io import INDEXED_SUFFIX
 
 
 # uvicorn 只設定它自己的 logger，因此 `agent.*` 的訊息在實機上會被整個丟棄——
@@ -171,6 +173,9 @@ async def root():
         "service": "web_slicer_core",
         "status": "running",
         "cli_available": SLICER_ENGINE_CLI.exists(),
+        # What this version understands beyond the first release; the page sends
+        # the older form to a backend that does not list it.
+        "capabilities": ["indexed_mesh_v1"],
     }
 
 
@@ -1038,6 +1043,17 @@ async def get_boolean_mesh(job_id: str):
         media_type="application/octet-stream",
         filename="boolean.stl",
     )
+
+
+@app.get("/api/jobs/{job_id}/boolean.imesh")
+async def get_boolean_tables(job_id: str):
+    """The boolean result as the two tables, when the model was sent that way."""
+    if not job_exists(job_id):
+        raise job_not_found(job_id)
+    path = get_boolean_mesh_path(job_id, INDEXED_SUFFIX)
+    if path is None:
+        raise file_not_found("Boolean result not available")
+    return FileResponse(path, media_type="application/octet-stream", filename="boolean.imesh")
 
 
 @app.get("/api/jobs/{job_id}/ortho_result.stl")
