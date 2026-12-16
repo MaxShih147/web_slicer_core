@@ -41,7 +41,7 @@ from .sla_operations import (
     load_trimesh,
     time_limit,
 )
-from .stl_io import backend_copy
+from .stl_io import INDEXED_SUFFIX, backend_copy, write_indexed_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -734,7 +734,22 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
             stats["boundary_welded"] = welded
 
     mesh.export(str(out_path))
+    # The same mesh as the two tables, for this pipeline's own later steps:
+    # reading the STL back welds every corner again (6 s on a 5M scan), the
+    # tables need only their vertices checked. The STL is the engine's.
+    write_indexed_mesh(Path(out_path).with_suffix(INDEXED_SUFFIX), mesh.vertices, mesh.faces)
     return stats
+
+
+def _write_ortho_result(output_dir: Path, mesh: "trimesh.Trimesh") -> Path:
+    """Write the pipeline's result as the two tables.
+
+    The page reads them as they are; an STL made it weld every corner again.
+    A page that asks for the STL gets one made then (main.get_ortho_result).
+    """
+    path = output_dir / f"ortho_result{INDEXED_SUFFIX}"
+    write_indexed_mesh(path, mesh.vertices, mesh.faces)
+    return path
 
 
 def _cleanup_hollow_intermediates(job_dir: Path, output_dir: Path, job_id: str) -> None:
@@ -835,11 +850,13 @@ def _complete_as_no_hollow(
     total_steps: int,
     reason: str = "",
 ) -> None:
-    """Copy input as ortho_result.stl and write completed status (no-hollow path)."""
+    """Copy the cleaned input as the result and write completed status (no-hollow path)."""
     if reason:
         logger.info(f"[ortho_pipeline:{job_id}] {reason}; outputting cleaned input mesh.")
-    ortho_result_path = output_dir / "ortho_result.stl"
-    shutil.copyfile(str(input_path), str(ortho_result_path))
+    # Its tables when the pre-clean kept them (it always does), else the STL.
+    source = backend_copy(input_path)
+    ortho_result_path = output_dir / f"ortho_result{source.suffix}"
+    shutil.copyfile(str(source), str(ortho_result_path))
     _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
     status_data["status"] = "completed"
     status_data["ortho_progress"] = {
@@ -948,8 +965,7 @@ async def _run_u_arch_rib_path(
 
     _update_progress(job_id, 10, total_steps, "Computing final difference...", status_data)
     result_mesh = boolean_meshes(input_mesh, rib_cut.cut, BooleanOperation.DIFFERENCE)
-    ortho_result_path = output_dir / "ortho_result.stl"
-    result_mesh.export(str(ortho_result_path))
+    ortho_result_path = _write_ortho_result(output_dir, result_mesh)
     _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
 
     status_data["status"] = "completed"
@@ -1059,7 +1075,9 @@ async def _run_ortho_pipeline_steps(
 
         # ===== Load cleaned input once, reused for U-arch classification and =====
         # ===== Step 3/6/10 below (see openspec Task 2: cleaned mesh reuse)   =====
-        input_mesh = load_trimesh(input_path)
+        # From the tables the pre-clean kept beside the STL: the same arrays,
+        # without welding every corner of the STL again.
+        input_mesh = load_trimesh(backend_copy(input_path))
 
         # ===== Pre-hollow model type classification =====
         # A U-arch base is too narrow for hex cells: it gets ribs instead
@@ -1429,8 +1447,7 @@ async def _run_ortho_pipeline_steps(
         logger.info(f"[ortho_pipeline:{job_id}] Step 10: Final boolean difference")
 
         result_mesh = boolean_meshes(input_mesh, step9_mesh, BooleanOperation.DIFFERENCE)
-        ortho_result_path = output_dir / "ortho_result.stl"
-        result_mesh.export(str(ortho_result_path))
+        _write_ortho_result(output_dir, result_mesh)
 
         # ===== Cleanup PrusaSlicer intermediate outputs =====
         _cleanup_hollow_intermediates(job_dir, output_dir, job_id)

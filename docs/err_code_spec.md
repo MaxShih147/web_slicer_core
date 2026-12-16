@@ -329,7 +329,7 @@ hand-maintained prose and is left untouched by --write. -->
 
 執行完整 ortho 處理 pipeline（背景執行）。包含 hollow → extend → align → hex grid → drain holes → 多次 boolean 共約 10 個步驟。
 
-完成後可透過 `GET /api/jobs/{job_id}/ortho_result.stl` 下載。進度可透過 `GET /api/v2/slices/{job_id}` 的 `orthoProgress` 欄位追蹤。
+完成後可透過 `GET /api/jobs/{job_id}/ortho_result.imesh`（兩張表，`capabilities` 含 `ortho_result_indexed_v1`）或 `GET /api/jobs/{job_id}/ortho_result.stl`（由兩張表當場轉出，給舊版畫面）下載。進度可透過 `GET /api/v2/slices/{job_id}` 的 `orthoProgress` 欄位追蹤。
 
 錯誤：
 
