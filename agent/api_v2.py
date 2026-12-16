@@ -2236,13 +2236,13 @@ async def generate_base_endpoint(
     file: UploadFile = File(...),
     elevation: float = Form(0.1),
     chamfer: bool = Form(False),
-    skip_orient: bool = Form(False),
 ):
     """
-    Generate base for dental mesh: auto-orient + wall + bottom.
+    Generate base for dental mesh: wall + bottom.
 
-    Accepts STL file only. Backend auto-detects boundary, orients mesh,
-    and generates wall + bottom face.
+    Backend auto-detects boundary and generates wall + bottom face. The mesh is
+    used as given: the front end orients it first. Its old `skip_orient` field
+    is still sent and has no effect.
     Returns combined STL (original + wall + bottom).
     """
     import asyncio
@@ -2259,7 +2259,6 @@ async def generate_base_endpoint(
             tmp_path,
             elevation=elevation,
             chamfer=chamfer,
-            skip_orient=skip_orient,
         )
     finally:
         import os
@@ -2283,7 +2282,8 @@ async def apply_boundary_and_base_endpoint(
     parse + vertex-merge that calling /apply-boundary then /generate-base incurs.
 
     ``data`` is JSON with: original_points, smoothed_points, falloff_rings,
-    elevation, chamfer, skip_orient. Returns the combined STL.
+    elevation, chamfer. Returns the combined STL. The mesh is used as given
+    (see /generate-base); `skip_orient` in ``data`` has no effect.
     """
     import asyncio
     import json
@@ -2304,7 +2304,6 @@ async def apply_boundary_and_base_endpoint(
             params["smoothed_points"],
             params.get("elevation", 0.1),
             params.get("chamfer", False),
-            params.get("skip_orient", True),
             params.get("falloff_rings", 3),
         )
     finally:
