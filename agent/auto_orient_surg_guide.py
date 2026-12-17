@@ -218,8 +218,146 @@ class _Mesh:
         self.face_c = None                       # (M,3) float32 centroids
         self.face_area = None                    # (M,) float32 areas
         self.patch_id = None                     # (M,) int32, -1 unassigned / -2 degenerate
-        self.edge_faces: dict[tuple, list] = {}  # (a,b)->[f0,f1]
-        self.adj: list[list[int]] = []           # face adjacency
+        self.edge_faces = {}                     # (a,b)->[f0,f1]; _EdgeFaceMap or dict
+        self.adj = []                            # face adjacency; _CsrAdjacency or list of lists
+
+
+class _CsrAdjacency:
+    """Face adjacency as CSR arrays: the neighbours of face f are
+    indices[indptr[f]:indptr[f+1]], in the order the edge-map loop appended
+    them. ``adj[f]`` returns them as a list, like the list of lists it replaces.
+    """
+
+    __slots__ = ("indptr", "indices")
+
+    def __init__(self, indptr: np.ndarray, indices: np.ndarray):
+        self.indptr = indptr
+        self.indices = indices
+
+    def __len__(self) -> int:
+        return self.indptr.shape[0] - 1
+
+    def __getitem__(self, f: int) -> list:
+        return self.indices[self.indptr[f]:self.indptr[f + 1]].tolist()
+
+    @classmethod
+    def from_lists(cls, adj: list) -> "_CsrAdjacency":
+        lens = np.fromiter((len(a) for a in adj), np.int64, len(adj))
+        indptr = np.zeros(len(adj) + 1, np.int64)
+        np.cumsum(lens, out=indptr[1:])
+        indices = np.fromiter((x for a in adj for x in a), np.int64, int(indptr[-1]))
+        return cls(indptr, indices)
+
+
+class _EdgeFaceMap:
+    """The edge map {(a, b): [f0, f1]} as sorted arrays.
+
+    f0 is the first face that used the edge, f1 the second (-1 if none). The
+    third and later faces are not recorded, as in the dict loop. ``get`` looks
+    a key up by binary search; ``values`` yields (f0, f1) in the order each
+    edge was first seen, which is the dict's insertion order.
+    """
+
+    __slots__ = ("_keys", "_f0", "_f1", "_first", "_nv")
+
+    def __init__(self, keys: np.ndarray, f0: np.ndarray, f1: np.ndarray,
+                 first_seen: np.ndarray, nv: int):
+        self._keys = keys          # sorted packed keys a * nv + b
+        self._f0 = f0
+        self._f1 = f1
+        self._first = first_seen   # processing position of the first use
+        self._nv = nv
+
+    def __len__(self) -> int:
+        return self._keys.shape[0]
+
+    def get(self, key, default=None):
+        a, b = int(key[0]), int(key[1])
+        if not (0 <= a < self._nv and 0 <= b < self._nv):
+            return default
+        k = a * self._nv + b
+        i = int(np.searchsorted(self._keys, k))
+        if i < self._keys.shape[0] and int(self._keys[i]) == k:
+            return [int(self._f0[i]), int(self._f1[i])]
+        return default
+
+    def values(self):
+        order = np.argsort(self._first, kind="stable")
+        return zip(self._f0[order].tolist(), self._f1[order].tolist())
+
+
+def _weld_vertices(v: np.ndarray, inv_eps: float) -> np.ndarray:
+    """Representative of every vertex: the lowest index with the same
+    quantized position. Same result as the first-seen dict loop it replaces:
+    lexsort is stable, so the first index in each run of equal keys is the
+    lowest one."""
+    nv = v.shape[0]
+    rep_of_vertex = np.arange(nv, dtype=np.uint32)
+    if nv == 0:
+        return rep_of_vertex
+    quant = np.floor(v * inv_eps + 0.5).astype(np.int64)   # (N,3)
+    order = np.lexsort((quant[:, 2], quant[:, 1], quant[:, 0]))
+    qs = quant[order]
+    starts = np.empty(nv, dtype=bool)
+    starts[0] = True
+    np.any(qs[1:] != qs[:-1], axis=1, out=starts[1:])
+    group = np.cumsum(starts) - 1
+    rep_of_vertex[order] = order[starts][group].astype(np.uint32)
+    return rep_of_vertex
+
+
+def _build_edge_map(fi: np.ndarray, nv: int):
+    """Edge map + face adjacency, identical to the per-face dict loop:
+
+        for f in faces, for (i0, i1) in its 3 edges:
+            first use of the edge  -> edge_faces[key] = [f, -1]
+            second use             -> edge_faces[key][1] = f,
+                                      adj[f].append(first), adj[first].append(f)
+            third and later uses   -> ignored
+
+    Edge uses are numbered s = f * 3 + k in loop order. A stable sort by key
+    keeps uses of one edge in loop order, so the first two are f0 and f1. Each
+    pairing appends at time s1 (second use): first to adj[f1], then to adj[f0].
+    Sorting the appends by (target face, time) gives every list its loop order.
+    """
+    m = fi.shape[0]
+    a = fi.astype(np.int64)
+    b = a[:, [1, 2, 0]]
+    lo = np.minimum(a, b).ravel()
+    hi = np.maximum(a, b).ravel()
+    key = lo * nv + hi
+    del a, b, lo, hi
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    del key
+    starts = np.empty(ks.shape[0], dtype=bool)
+    if ks.shape[0]:
+        starts[0] = True
+        np.not_equal(ks[1:], ks[:-1], out=starts[1:])
+    gstart = np.flatnonzero(starts)
+    gend = np.empty_like(gstart)
+    gend[:-1] = gstart[1:]
+    if gstart.shape[0]:
+        gend[-1] = ks.shape[0]
+    paired = (gend - gstart) >= 2
+    s0 = order[gstart]
+    f0 = s0 // 3
+    f1 = np.full(gstart.shape[0], -1, np.int64)
+    s1 = order[gstart[paired] + 1]
+    f1[paired] = s1 // 3
+    edge_map = _EdgeFaceMap(ks[gstart], f0, f1, s0, nv)
+    del order, ks, starts, gend
+
+    pf0 = f0[paired]
+    pf1 = f1[paired]
+    target = np.concatenate([pf1, pf0])
+    value = np.concatenate([pf0, pf1])
+    when = np.concatenate([2 * s1, 2 * s1 + 1])
+    o = np.lexsort((when, target))
+    indices = value[o]
+    indptr = np.zeros(m + 1, np.int64)
+    np.cumsum(np.bincount(target, minlength=m), out=indptr[1:])
+    return edge_map, _CsrAdjacency(indptr, indices)
 
 
 def _weld_and_build(vertices: np.ndarray, faces: np.ndarray) -> _Mesh:
@@ -230,17 +368,7 @@ def _weld_and_build(vertices: np.ndarray, faces: np.ndarray) -> _Mesh:
     inv_eps = 1.0 / eps
 
     # --- Step 1: vertex weld via quantization ---
-    quant = np.floor(v * inv_eps + 0.5).astype(np.int64)   # (N,3)
-    rep_of_vertex = np.arange(nv, dtype=np.uint32)
-    vmap: dict[tuple, int] = {}
-    for i in range(nv):
-        key = (int(quant[i, 0]), int(quant[i, 1]), int(quant[i, 2]))
-        rep = vmap.get(key)
-        if rep is None:
-            vmap[key] = i
-            rep_of_vertex[i] = i
-        else:
-            rep_of_vertex[i] = rep
+    rep_of_vertex = _weld_vertices(v, inv_eps)
 
     fi = rep_of_vertex[faces.astype(np.int64)]             # (M,3) uint32, welded
 
@@ -264,25 +392,7 @@ def _weld_and_build(vertices: np.ndarray, faces: np.ndarray) -> _Mesh:
     mesh.patch_id = np.full(m, -1, dtype=np.int32)
 
     # --- Step 3: edge map + adjacency ---
-    edge_faces: dict[tuple, list] = {}
-    adj: list[list[int]] = [[] for _ in range(m)]
-    fi_arr = fi
-    for f in range(m):
-        a0, a1, a2 = int(fi_arr[f, 0]), int(fi_arr[f, 1]), int(fi_arr[f, 2])
-        for (i0, i1) in ((a0, a1), (a1, a2), (a2, a0)):
-            key = (i0, i1) if i0 < i1 else (i1, i0)
-            ef = edge_faces.get(key)
-            if ef is None:
-                edge_faces[key] = [f, -1]
-            else:
-                if ef[1] == -1:
-                    ef[1] = f
-                    other = ef[0]
-                    if other >= 0:
-                        adj[f].append(other)
-                        adj[other].append(f)
-    mesh.edge_faces = edge_faces
-    mesh.adj = adj
+    mesh.edge_faces, mesh.adj = _build_edge_map(fi, nv)
     return mesh
 
 
@@ -290,17 +400,31 @@ def _grow_patches(mesh: _Mesh) -> list[_Patch]:
     """Step 4-5: 2° region growing into flat patches, then per-patch stats."""
     m = mesh.fi.shape[0]
     face_n = mesh.face_n
-    patch_id = mesh.patch_id
     adj = mesh.adj
+    if not isinstance(adj, _CsrAdjacency):
+        adj = _CsrAdjacency.from_lists(adj)
     cos_grow = math.cos(2.0 * math.pi / 180.0)
 
-    # Precompute all face-normal norms once (vectorized) instead of calling
-    # _norm() per candidate inside the BFS loop below -- a rejected (but
-    # non-degenerate) face is left unassigned and can be re-examined by
-    # other patch attempts, so its norm was previously recomputed on every
-    # such attempt. dtype: face_n is float32; np.linalg.norm(axis=1) on a
-    # float32 array returns float32.
-    face_n_norms = np.linalg.norm(face_n, axis=1)
+    # The BFS runs on plain Python lists: numpy element access costs far more
+    # than list access in a loop over every face. patch_id is written back to
+    # mesh.patch_id when the BFS ends.
+    #
+    # Degenerate test: face_n is float32 and np.linalg.norm(axis=1) on it
+    # returns float32, compared with 0.5 exactly as before.
+    degenerate = (np.linalg.norm(face_n, axis=1) < 0.5).tolist()
+    ptr = adj.indptr.tolist()
+    nbr = adj.indices.tolist()
+    patch_id = mesh.patch_id.tolist()
+
+    # Growth test: the float32 dot n·seed >= cos(2°). It is first evaluated in
+    # float64 from the same float32 components. The float32 result differs from
+    # it by a few 1e-8 for unit normals, so outside a 1e-6 band around the
+    # threshold both give the same answer. Inside the band the original float32
+    # expression decides, so every decision is bit-identical to before.
+    face_n64 = face_n.astype(np.float64).tolist()
+    c32 = float(np.float32(cos_grow))
+    grow_hi = c32 + 1e-6
+    grow_lo = c32 - 1e-6
 
     patches: list[_Patch] = []
     next_id = 0
@@ -309,36 +433,49 @@ def _grow_patches(mesh: _Mesh) -> list[_Patch]:
     for f0 in range(m):
         if patch_id[f0] != -1:
             continue
-        if face_n_norms[f0] < 0.5:
+        if degenerate[f0]:
             patch_id[f0] = -2
             continue
 
         pid = next_id
         next_id += 1
         P = _Patch(id=pid)
+        faces_of_patch = P.faces
+        sx, sy, sz = face_n64[f0]
+        # Seed components kept as numpy float32 scalars for the exact test, so
+        # it stays in float32 end-to-end, matching _dot()'s multiply/add order
+        # and precision exactly.
         n_seed = face_n[f0]
-        # Seed components kept as numpy float32 scalars (no Python float()
-        # cast) so the inline dot product below stays in float32 end-to-end,
-        # matching _dot()'s multiply/add order and precision exactly.
-        sx = n_seed[0]; sy = n_seed[1]; sz = n_seed[2]
+        sx32 = n_seed[0]; sy32 = n_seed[1]; sz32 = n_seed[2]
 
         q = deque()
         q.append(f0)
         patch_id[f0] = pid
         while q:
             fidx = q.popleft()
-            P.faces.append(fidx)
-            for fn in adj[fidx]:
+            faces_of_patch.append(fidx)
+            for j in range(ptr[fidx], ptr[fidx + 1]):
+                fn = nbr[j]
                 if patch_id[fn] != -1:
                     continue
-                if face_n_norms[fn] < 0.5:
+                if degenerate[fn]:
                     patch_id[fn] = -2
                     continue
-                n = face_n[fn]
-                if n[0] * sx + n[1] * sy + n[2] * sz >= cos_grow:
+                nx, ny, nz = face_n64[fn]
+                d = nx * sx + ny * sy + nz * sz
+                if d >= grow_hi:
+                    grows = True
+                elif d <= grow_lo:
+                    grows = False
+                else:
+                    n = face_n[fn]
+                    grows = bool(n[0] * sx32 + n[1] * sy32 + n[2] * sz32 >= cos_grow)
+                if grows:
                     patch_id[fn] = pid
                     q.append(fn)
         patches.append(P)
+
+    mesh.patch_id[:] = patch_id
 
     # --- Step 5: per-patch avgNormal / area / center ---
     # Every consumer of these fields (drill-candidate filtering, quasi-candidate

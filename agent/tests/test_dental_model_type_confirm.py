@@ -176,7 +176,7 @@ def _patched(monkeypatch):
     """
     state = {"template": None, "drill_result": None}
 
-    def fake_extract(mesh, skip_projection_shape=False):
+    def fake_extract(mesh, skip_projection_shape=False, stop_if_closed=False):
         assert state["template"] is not None, "scenario not configured"
         return copy.deepcopy(state["template"])
 

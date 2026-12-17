@@ -167,8 +167,8 @@ class TestFailClosed:
         assert data["has_support_mesh"] is False
 
 class TestEngineTimeout:
-    def test_timeout_writes_failed_with_generation_code(self, job, monkeypatch):
-        """support-generation-error-codes: 引擎卡住超過 120 秒（job 層）"""
+    def test_timeout_writes_failed_with_timeout_code(self, job, monkeypatch):
+        """引擎卡住超過 300 秒（job 層）：回報專用的 JOB_TIMEOUT"""
         seen = {}
 
         async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
@@ -179,11 +179,11 @@ class TestEngineTimeout:
 
         data = _run(job)
 
-        assert seen["timeout_sec"] == sla_operations.SUPPORT_GENERATION_TIMEOUT_SEC == 120
+        assert seen["timeout_sec"] == sla_operations.SUPPORT_GENERATION_TIMEOUT_SEC == 300
         assert data["status"] == JobStatus.FAILED.value
-        assert data["error_code"] == "SUPPORT_GENERATION_FAILED"
+        assert data["error_code"] == "JOB_TIMEOUT"
         assert "timed out" in data["error"]
-        assert "120 seconds" in data["error"]
+        assert "300 seconds" in data["error"]
         assert data["support_outcome"] is None
         assert data["has_support_mesh"] is False
 

@@ -3,11 +3,16 @@ uvicorn[standard]>=0.23.0
 python-multipart>=0.0.6
 pydantic>=2.0.0
 trimesh>=4.0.0
-manifold3d>=2.3.0
+# manifold3d and numpy are pinned to the versions shipped in 1.0.7.1.
+# manifold3d 4.0.0 fails the boolean tests (agent/tests/test_boolean_numpy_io.py), and
+# manifold3d's numpy>=1.26.0b1 lets pip take numpy pre-releases (2.6.0rc1).
+# Packaging step 1 asks before building when a new major version is out.
+# To upgrade: change the pin, run agent/tests, and ship that version as a full installer.
+manifold3d==3.5.5
 networkx>=3.0
 rtree
 shapely
-numpy
+numpy==2.5.5
 Pillow
 scipy>=1.10.0
 mapbox-earcut>=2.0.0

@@ -19,8 +19,9 @@ These tests pin the two properties that make the reuse safe:
 and pin the U-arch/non-U-arch classification itself against regression from
 the signature/ownership change. One test also drives run_ortho_pipeline()
 itself (PrusaSlicer/Boolean stubbed out) to pin that the U-arch=True path
-still takes the pre-existing _complete_as_no_hollow() early return and never
-reaches Step 1, using only the single shared load.
+uses only the single shared load. (Since u-arch-ribs the U-arch path hollows
+the model and puts ribs in it; when the engine cannot hollow it the model is
+still returned through _complete_as_no_hollow().)
 """
 
 import asyncio
@@ -109,13 +110,14 @@ def test_u_arch_detection_false_for_solid_base():
     assert _is_u_arch_from_low_sections(solid) is False
 
 
-def test_u_arch_pipeline_takes_early_return_without_second_load(tmp_path, monkeypatch):
+def test_u_arch_pipeline_loads_once_and_keeps_model_when_not_hollowable(tmp_path, monkeypatch):
     """Integration-style pin on run_ortho_pipeline() itself: on the U-arch
-    path it must (a) load the cleaned mesh exactly once, (b) reach
-    _complete_as_no_hollow() and return, and (c) never call Step 1's
-    generate_hollow() (and by extension never reach Steps 2-10, which all
-    run after it). PrusaSlicer/Boolean are stubbed out so this stays a fast,
-    isolated control-flow check rather than a full Auto Process run."""
+    path it must (a) load the cleaned mesh exactly once, (b) when the engine
+    cannot hollow the model, reach _complete_as_no_hollow() and return with
+    the model as it was, and (c) never reach the hex steps. PrusaSlicer is
+    stubbed out so this stays a fast, isolated control-flow check."""
+    from agent.sla_operations import OperationResult, OperationType
+
     job_id = "u_arch_test_job"
     job_dir = tmp_path / job_id
     (job_dir / "input").mkdir(parents=True)
@@ -132,26 +134,33 @@ def test_u_arch_pipeline_takes_early_return_without_second_load(tmp_path, monkey
 
     monkeypatch.setattr(ortho_pipeline, "load_trimesh", _counting_load_trimesh)
 
-    async def _fail_if_called(*args, **kwargs):
-        raise AssertionError(
-            "Step 1 generate_hollow() must not run on the U-arch early-return path"
-        )
+    hollow_calls = []
 
-    monkeypatch.setattr(ortho_pipeline, "generate_hollow", _fail_if_called)
+    async def _no_interior(job_dir_, config, input_file=None):
+        hollow_calls.append(config.hollowing_closing_distance)
+        return OperationResult(success=False, operation=OperationType.GENERATE_HOLLOW,
+                               job_id=job_dir_.name, error="interior mesh is empty")
+
+    monkeypatch.setattr(ortho_pipeline, "generate_hollow", _no_interior)
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("the hex grid must not run on the U-arch path")
+
+    monkeypatch.setattr(ortho_pipeline, "generate_hex_grid", _fail_if_called)
 
     asyncio.run(ortho_pipeline.run_ortho_pipeline(job_id))
 
     # Exactly one load_trimesh() call for model_clean.stl: the shared load,
-    # reused by the U-arch check. No second (Step 3) load ever happens
-    # because the pipeline returns before reaching Step 3.
+    # reused by the U-arch check. The failed hollow is never loaded.
     assert len(load_calls) == 1
+    assert hollow_calls == [0.0]
 
     status = json.loads((job_dir / "status.json").read_text())
     assert status["status"] == "completed"
     assert status.get("has_ortho_result") is True
 
     result_path = job_dir / "output" / "ortho_result.stl"
-    assert result_path.exists()
+    assert result_path.read_bytes() == (job_dir / "input" / "model_clean.stl").read_bytes()
 
 
 def test_ortho_pipeline_loads_cleaned_mesh_exactly_once():
