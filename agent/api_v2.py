@@ -2634,6 +2634,8 @@ async def get_slice_job_status(job_id: str, response: Response = None):
     """
     Get the status of a slice job.
     """
+    from . import auto_process  # imports this module
+
     # Check disk status first (for jobs that have been executed/generated)
     if job_exists(job_id):
         status_data = read_job_status(job_id)
@@ -2683,7 +2685,6 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             # so a later job names it instead of getting it uploaded back.
             if status_data.get("ortho_result_model"):
                 response_data["orthoResultModel"] = status_data["ortho_result_model"]
-            from . import auto_process
             items = auto_process.snapshot(job_id)
             if items is not None:
                 response_data["autoProcess"] = items
@@ -2722,7 +2723,12 @@ async def get_slice_job_status(job_id: str, response: Response = None):
     # Executed and waiting in the engine queue: execute / ortho-process drop the
     # job from _pending_jobs, and status.json stays "pending" until its turn.
     if job_exists(job_id):
-        return V2Response(success=True, data={"jobId": job_id, "status": JobStatus.PENDING.value})
+        data = {"jobId": job_id, "status": JobStatus.PENDING.value}
+        # A one-click run lists its models while it waits too: the page reads them every poll.
+        items = auto_process.snapshot(job_id)
+        if items is not None:
+            data["autoProcess"] = items
+        return V2Response(success=True, data=data)
 
     raise job_not_found(job_id)
 

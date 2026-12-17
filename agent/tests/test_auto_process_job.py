@@ -237,3 +237,25 @@ def test_a_model_the_page_skips_does_not_hold_the_others_up(key, engine):
     job_id = asyncio.run(scenario())
     assert [i["state"] for i in auto_process.snapshot(job_id)["items"]] == ["failed", "finished"]
     assert len(engine) == 1
+
+
+def test_a_run_that_waits_in_the_queue_still_lists_its_models(key, engine):
+    """Found with two browser tabs: the status of a waiting run had no
+    ``autoProcess``, and the page read that as a lost run."""
+    async def scenario():
+        release = asyncio.Event()
+        other = asyncio.ensure_future(get_engine_job_queue().run("another-tab", release.wait))
+        await asyncio.sleep(0)
+        job_id, tasks = await _start("support", key, n=1)
+        await asyncio.sleep(0.05)
+        waiting = (await api_v2.get_slice_job_status(job_id)).data
+        release.set()
+        await other
+        await _state(job_id, 0, "awaiting_placement")
+        await _place(job_id, 0)
+        await asyncio.gather(*tasks.started)
+        return waiting
+
+    waiting = asyncio.run(scenario())
+    assert waiting["status"] == "pending"
+    assert [item["state"] for item in waiting["autoProcess"]["items"]] == ["waiting"]
