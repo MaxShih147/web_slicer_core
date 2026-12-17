@@ -24,6 +24,8 @@ from .preview_scale import preview_scale_for
 from .prz_encoder import _compute_print_time, sl1_layer_names
 from .sla_operations import (
     EngineTimeoutError,
+    SLICE_STALL_TIMEOUT_SEC,
+    time_limit,
     generate_config_ini,
     notify_launcher_if_prusa_crashed,
     support_points_input_path,
@@ -329,6 +331,30 @@ def create_job(job_id: str) -> Path:
     return job_dir
 
 
+def interrupt_unfinished_jobs() -> int:
+    """Startup: mark every job a restart cut off as failed with JOB_INTERRUPTED.
+
+    The engine queue lives in memory only. After a restart nothing will ever run
+    a job still marked pending or processing on disk, so a client polling it
+    would wait for ever. Only the status, error and error_code change; what the
+    job had already produced stays. Returns how many jobs were marked.
+    """
+    marked = 0
+    for status_file in JOBS_DIR.glob("*/status.json"):
+        try:
+            data = json.loads(status_file.read_text())
+            if data.get("status") not in (JobStatus.PENDING.value, JobStatus.PROCESSING.value):
+                continue
+            data["status"] = JobStatus.FAILED.value
+            data["error"] = "The agent restarted before this job finished"
+            data["error_code"] = "JOB_INTERRUPTED"
+            status_file.write_text(json.dumps(data))
+            marked += 1
+        except (OSError, ValueError, AttributeError) as exc:
+            logger.warning("Could not check job status %s: %s", status_file, exc)
+    return marked
+
+
 def _load_prz_config(job_dir: Path) -> Optional[dict]:
     """Load the persisted frontend config from jobs/{id}/prz_config.json.
 
@@ -373,12 +399,16 @@ def resolve_estimated_print_time(
 # 而讓本來會成功的切片失敗。stderr 只需整包落地為 log，本來就不需要行語意。
 _STDERR_CHUNK_SIZE = 65536
 
+# How long to wait for a killed slicing engine to close its pipes.
+_KILLED_ENGINE_DRAIN_SEC = 10
+
 
 async def _drain_stdout_progress(
     stream,
     job_id: str,
     *,
     on_stage: Optional[Callable[[str, float], None]] = None,
+    on_activity: Optional[Callable[[], None]] = None,
 ) -> tuple[Optional[float], bytes]:
     """逐行讀 stdout，把進度事件寫進 job_progress，並累積完整的原始 bytes。
 
@@ -410,6 +440,9 @@ async def _drain_stdout_progress(
     ``on_stage``（add-slice-pipeline-profiling）：量測用旁路。階段識別碼改變時，
     在 ``set_job_progress`` 之後以 ``(stage, time.perf_counter())`` 呼叫；
     回呼拋出的例外一律吞掉，不影響進度寫入與回傳值。預設 ``None`` 時行為不變。
+
+    ``on_activity``：每讀到一行就呼叫一次（不論是否為進度行）。run_slicing 用它
+    判斷引擎是否還活著。
     """
     finalizing_at: Optional[float] = None
     captured: list[bytes] = []
@@ -423,6 +456,8 @@ async def _drain_stdout_progress(
         # 先留存再解析：無法解析為進度事件的行（引擎的一般 log、錯誤標記）
         # 正是分類器要看的內容，絕不能因為 continue 而漏掉。
         captured.append(raw)
+        if on_activity is not None:
+            on_activity()
 
         event = parse_progress_event(raw.decode("utf-8", errors="replace"))
         if event is None:
@@ -614,12 +649,43 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
 
         # 兩個串流並行 drain（design D2）。只讀 stdout 會在 stderr 管線緩衝區
         # 填滿時死鎖；務必兩條 task 同時跑完再 wait() 收退出碼。
-        (finalizing_at, stdout), stderr = await asyncio.gather(
+        last_activity = [time.monotonic()]
+        drain = asyncio.gather(
             _drain_stdout_progress(
-                process.stdout, job_id, on_stage=_profile_stage_hook(job_id)
+                process.stdout,
+                job_id,
+                on_stage=_profile_stage_hook(job_id),
+                on_activity=lambda: last_activity.__setitem__(0, time.monotonic()),
             ),
             _drain_stderr(process.stderr),
         )
+        # An engine that prints nothing for the whole limit is taken to be stuck
+        # and is killed: this job would otherwise hold the engine queue for good.
+        stall_limit = time_limit(SLICE_STALL_TIMEOUT_SEC)
+        while not drain.done():
+            idle_left = last_activity[0] + stall_limit - time.monotonic()
+            if idle_left <= 0:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass  # exited on its own just now
+                try:
+                    await asyncio.wait_for(drain, _KILLED_ENGINE_DRAIN_SEC)
+                except Exception:
+                    logger.error("Killed slicing engine pid=%s did not close its pipes", process.pid)
+                # We killed it; it did not crash. No notify_launcher_if_prusa_crashed.
+                write_job_status(
+                    job_id,
+                    JobStatus.FAILED,
+                    error=(
+                        "Slicing timed out: the engine was killed after "
+                        f"{stall_limit:g} seconds with no progress"
+                    ),
+                    error_code="JOB_TIMEOUT",
+                )
+                return
+            await asyncio.wait({drain}, timeout=idle_left)
+        (finalizing_at, stdout), stderr = drain.result()
         await process.wait()
         _profile(profiling.mark, job_id, "engine-exited")
         _profile(profiling.measure, job_id, "engine-startup", "engine-spawn", "engine-first-stage")
@@ -886,7 +952,7 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
                 "Support generation timed out: the engine was killed after "
                 f"{e.timeout_sec:g} seconds"
             ),
-            error_code="SUPPORT_GENERATION_FAILED",
+            error_code="JOB_TIMEOUT",
         )
     except Exception as e:
         write_job_status(job_id, JobStatus.FAILED, error=str(e))
@@ -990,6 +1056,16 @@ async def run_hollow_generation(job_id: str, config: Optional[SLAConfig] = None)
         else:
             write_job_status(job_id, JobStatus.FAILED, error=result.error)
 
+    except EngineTimeoutError as e:
+        write_job_status(
+            job_id,
+            JobStatus.FAILED,
+            error=(
+                "Hollow generation timed out: the engine was killed after "
+                f"{e.timeout_sec:g} seconds"
+            ),
+            error_code="JOB_TIMEOUT",
+        )
     except Exception as e:
         write_job_status(job_id, JobStatus.FAILED, error=str(e))
 

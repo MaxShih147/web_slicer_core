@@ -1,4 +1,4 @@
-"""Origin write guard + 550MB limit (agent-origin-write-guard).
+"""Origin write guard (agent-origin-write-guard).
 
 Seam: HTTP middleware on the agent app for `/api/` write methods.
 """
@@ -81,14 +81,57 @@ class TestMissingOriginWrite:
 
 
 class TestExemptPaths:
-    def test_get_api_with_forged_origin_is_not_blocked(self, client):
-        resp = client.get("/api/health", headers={"Origin": FORGED_ORIGIN})
+    def test_non_api_get_with_forged_origin_is_not_blocked(self, client):
+        resp = client.get("/", headers={"Origin": FORGED_ORIGIN})
         assert resp.status_code == 200
-        assert resp.json().get("code") != "ORIGIN_FORBIDDEN"
 
     def test_non_api_write_with_forged_origin_is_not_origin_forbidden(self, client):
         resp = client.post("/", headers={"Origin": FORGED_ORIGIN})
         assert resp.status_code != 403 or resp.json().get("code") != "ORIGIN_FORBIDDEN"
+
+
+class TestForgedOriginRead:
+    """A page the agent does not list gets no data, and can read why."""
+
+    def test_forged_origin_get_is_forbidden(self, client):
+        resp = client.get("/api/health", headers={"Origin": FORGED_ORIGIN})
+        assert resp.status_code == 403
+        assert resp.json()["code"] == "ORIGIN_FORBIDDEN"
+        assert "service" not in resp.json()
+
+    def test_get_without_origin_and_with_allowed_origin_pass(self, client):
+        assert client.get("/api/health").status_code == 200
+        resp = client.get("/api/health", headers={"Origin": WHITELIST_ORIGIN})
+        assert resp.status_code == 200
+        assert resp.headers["access-control-allow-origin"] == WHITELIST_ORIGIN
+
+
+class TestRefusalIsReadable:
+    """Without these headers the browser hides the 403 and the page sees a
+    network error, the same as when the agent is not running."""
+
+    def test_refusal_names_the_refused_origin_in_cors_headers(self, client):
+        for resp in (
+            client.get("/api/health", headers={"Origin": FORGED_ORIGIN}),
+            _create_slice(client, origin=FORGED_ORIGIN),
+        ):
+            assert resp.status_code == 403
+            assert resp.headers["access-control-allow-origin"] == FORGED_ORIGIN
+            assert "Origin" in resp.headers["vary"]
+
+    def test_preflight_from_a_refused_origin_passes_so_the_refusal_can_follow(self, client):
+        resp = client.options(
+            "/api/v2/slices",
+            headers={
+                "Origin": FORGED_ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.headers["access-control-allow-origin"] == FORGED_ORIGIN
+        assert "POST" in resp.headers["access-control-allow-methods"]
+        assert "content-type" in resp.headers["access-control-allow-headers"]
 
 
 def _post_declaring(content_length: int):
@@ -136,25 +179,11 @@ def _post_declaring(content_length: int):
     return holder["status"], holder["headers"], holder["body"]
 
 
-class TestPayloadLimit:
-    def test_oversized_content_length_is_413_with_cors(self, client):
-        """Reject via Content-Length only — do not upload 550MB."""
-        import json
-
-        before = set(_pending_jobs)
-        status, headers, raw = _post_declaring(MAX_BYTES + 1)
-
-        assert status == 413
-        body = json.loads(raw)
-        assert body["code"] == "PAYLOAD_TOO_LARGE"
-        assert "550" in body["message"]
-        assert body["data"]["retryable"] is False
-        assert headers.get("access-control-allow-origin") == WHITELIST_ORIGIN
-        assert set(_pending_jobs) == before
-
-    def test_content_length_at_the_limit_passes_the_guard(self, client):
-        """550 MiB exactly is allowed; only more than that is refused."""
-        status, _headers, _raw = _post_declaring(MAX_BYTES)
+class TestNoPayloadLimit:
+    def test_oversized_content_length_passes_the_guard(self, client):
+        """The guard has no size limit: the product limit is not decided, and
+        the 550 MiB one refused models the backend may be able to process."""
+        status, _headers, _raw = _post_declaring(MAX_BYTES + 1)
         assert status != 413
 
 

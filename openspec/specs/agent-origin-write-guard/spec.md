@@ -2,16 +2,13 @@
 
 ## Purpose
 
-切片 agent 對 `/api/` 寫入請求的 Origin 白名單閘道，以及白名單 Origin 寫入的 550MB 上限（於 handler／落盤前拒絕）。
+切片 agent 對 `/api/` 請求（讀取與寫入）的 Origin 白名單閘道，本閘道不設大小上限。
 
 ## Requirements
 
 ### Requirement: 寫入路徑 Origin 閘道
 
-系統 SHALL 以 middleware（或同等請求前置層）對同時滿足下列條件的 HTTP 請求套用 Origin 寫入閘道：
-
-1. URL path 以 `/api/` 開頭；且
-2. 方法為 `POST`、`PUT`、`PATCH` 或 `DELETE`。
+系統 SHALL 以 middleware（或同等請求前置層）對 URL path 以 `/api/` 開頭的 HTTP 請求套用 Origin 閘道，不分方法（讀取與寫入都套用；能力名稱沿用「寫入閘道」）。
 
 閘道使用的允許 Origin 集合 MUST 與 CORS allowlist 為同一真值（含硬編碼之 SlicerGo Dental／正式 dsonline host，以及環境變數 `CORS_ALLOWED_ORIGINS` 合併後的項目）。MUST NOT 維護第二份獨立白名單。
 
@@ -19,7 +16,7 @@
 
 #### Scenario: 白名單 Origin 寫入放行
 
-- **WHEN** 客戶端對 `/api/` 寫入路徑發出寫入方法，且 `Origin` 屬於 CORS allowlist，且請求大小未超過上限（見「白名單寫入 550MB 上限」）
+- **WHEN** 客戶端對 `/api/` 寫入路徑發出寫入方法，且 `Origin` 屬於 CORS allowlist
 - **THEN** 系統 MUST NOT 僅因 Origin 檢查而回傳 403
 - **AND** 請求 MUST 進入既有 handler 處理
 
@@ -36,10 +33,16 @@
 - **THEN** 系統 MUST NOT 因 Origin 閘道回傳 403
 - **AND** 請求 MUST 進入既有 handler（本機腳本路徑）
 
-#### Scenario: GET 不受寫入 Origin 閘道限制
+#### Scenario: 偽造 Origin 讀取拒絕
 
-- **WHEN** 客戶端對 `/api/` 路徑發出 `GET`，即使 `Origin` 不在白名單
-- **THEN** 系統 MUST NOT 因本寫入 Origin 閘道回傳 403
+- **WHEN** 客戶端對 `/api/` 路徑發出 `GET`（含 `/api/health`），且帶有不在 CORS allowlist 的 `Origin`
+- **THEN** 系統 MUST 回傳 HTTP 403，`code` 為 `ORIGIN_FORBIDDEN`
+- **AND** 回應 MUST NOT 含 handler 的資料
+
+#### Scenario: 無 Origin 或白名單 Origin 讀取放行
+
+- **WHEN** 客戶端對 `/api/` 路徑發出 `GET`，未帶 `Origin` 或 `Origin` 屬於 CORS allowlist
+- **THEN** 系統 MUST NOT 因 Origin 閘道回傳 403
 
 #### Scenario: 非 /api/ 路徑不受寫入 Origin 閘道限制
 
@@ -48,31 +51,32 @@
 
 #### Scenario: CORS_ALLOWED_ORIGINS 內的 localhost 寫入放行
 
-- **WHEN** 環境已將 `http://localhost:5173`（或同等 localhost Origin）併入 CORS allowlist，且客戶端以此 `Origin` 對 `/api/` 發出寫入且未超 550MB
+- **WHEN** 環境已將 `http://localhost:5173`（或同等 localhost Origin）併入 CORS allowlist，且客戶端以此 `Origin` 對 `/api/` 發出寫入
 - **THEN** 系統 MUST NOT 因 Origin 閘道回傳 403
 - **AND** 請求 MUST 進入既有 handler
 
-### Requirement: 白名單寫入 550MB 上限
+### Requirement: 拒絕回應可被該來源讀取
 
-當寫入請求已通過 Origin 閘道（`Origin` 存在且屬於 CORS allowlist）時，系統 SHALL 在呼叫下游 handler、建立 job、或將請求 body 寫入磁碟之前，檢查請求宣告大小。
+閘道的 403 `ORIGIN_FORBIDDEN` 回應 MUST 帶 `Access-Control-Allow-Origin`（值為該請求的 `Origin`）與 `Vary: Origin`，讓被拒絕的網頁讀得到拒絕原因；否則瀏覽器會擋下回應，網頁只看到與「agent 沒有執行」相同的網路錯誤。來自不在 allowlist 的 `Origin` 的 CORS preflight（`OPTIONS` 且帶 `Access-Control-Request-Method`）MUST 回 200 並允許其要求的方法與標頭，讓後續請求得以收到 403。被拒絕的來源 MUST NOT 因此讀到任何 handler 的資料。
 
-大小量測 MUST 以 `Content-Length` header 為準（可解析之整數位元組數）。上限為 `550 * 1024 * 1024`（550 MiB）。超過上限 MUST 回傳 HTTP 413，`code` 為 `PAYLOAD_TOO_LARGE`，`retryable` 為 false，且 MUST NOT 建立 job 或落盤。
+#### Scenario: 被拒絕的網頁讀得到原因
 
-若缺少 `Content-Length` 或無法解析，本閘道 MUST NOT 僅因此回傳 413（放行至 handler；既有 endpoint 級上限仍可適用）。
+- **WHEN** 不在 allowlist 的 `Origin` 對 `/api/` 發出讀取或寫入
+- **THEN** 403 回應的 `Access-Control-Allow-Origin` MUST 等於該 `Origin`
 
-無 `Origin` 而放行的請求，不受本 middleware 550MB 規則約束（產品將大小檢查置於白名單 Origin 分支）。
+#### Scenario: 被拒絕來源的 preflight
 
-#### Scenario: Content-Length 超過 550MB 回 413
+- **WHEN** 不在 allowlist 的 `Origin` 對 `/api/` 發出 preflight
+- **THEN** 系統 MUST 回 200，並帶該 `Origin` 的 CORS 標頭與其要求的方法、標頭
+
+### Requirement: 閘道不設大小上限
+
+本閘道 MUST NOT 依請求大小拒絕寫入。產品上限尚未決定；先前的 550 MiB 上限會擋下後端可能處理得了的大模型，已移除。Endpoint 自己的上限（例如 `/prz/parse` 的 500 MB）不受影響。
+
+#### Scenario: Content-Length 很大仍放行
 
 - **WHEN** 白名單 `Origin` 對 `/api/` 發出寫入，且 `Content-Length` 大於 `550 * 1024 * 1024`
-- **THEN** 系統 MUST 回傳 HTTP 413，`code` 為 `PAYLOAD_TOO_LARGE`
-- **AND** 系統 MUST NOT 呼叫會建立 job 或寫入上傳檔的下游邏輯
-- **AND** 測試 MUST 僅設定 `Content-Length`（或同等可控方式），MUST NOT 真傳 550MB body
-
-#### Scenario: 允許 Origin 的 413 仍帶 CORS header
-
-- **WHEN** 白名單 `Origin` 的寫入因超過 550MB 被閘道拒絕
-- **THEN** 回應 MUST 包含對應該 Origin 的 CORS 允許標頭（與既有 `_cors_headers` 語意一致），使瀏覽器可讀取錯誤本體
+- **THEN** 本閘道 MUST NOT 回傳 HTTP 413
 
 ### Requirement: 與 local-library Origin 規則之差異
 

@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from .config import HOST, PORT, SLICER_ENGINE_CLI, TLS_CERT_PATH, TLS_KEY_PATH
 from .models import JobCreateResponse, JobStatus, JobStatusResponse, SLAConfig
 from .jobs import (
+    interrupt_unfinished_jobs,
     create_job,
     create_job_id,
     get_job_dir,
@@ -82,6 +83,13 @@ async def lifespan(app: FastAPI):
         clear_pending_spool()
     except Exception:
         logging.getLogger(__name__).warning("Could not clear the pending-job spool", exc_info=True)
+    # Jobs a restart cut off will never run: say so, or their clients wait for ever.
+    try:
+        interrupted = interrupt_unfinished_jobs()
+        if interrupted:
+            logging.getLogger(__name__).info("Marked %d unfinished job(s) as interrupted", interrupted)
+    except Exception:
+        logging.getLogger(__name__).warning("Could not mark unfinished jobs", exc_info=True)
     spool_task = asyncio.create_task(pending_job_spool_loop())
     yield
     cleanup_task.cancel()

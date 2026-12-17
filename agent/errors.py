@@ -65,8 +65,6 @@ def origin_forbidden(message: str = "Origin not allowed") -> APIError:
     return APIError("ORIGIN_FORBIDDEN", message, 403, retryable=False)
 
 
-def payload_too_large(message: str = "Payload too large (max 550 MB)") -> APIError:
-    return APIError("PAYLOAD_TOO_LARGE", message, 413, retryable=False)
 
 
 def config_validation_error(message: str) -> APIError:
@@ -99,6 +97,19 @@ def job_still_processing() -> APIError:
 def job_failed(error: str = None) -> APIError:
     msg = f"Job failed: {error}" if error else "Job execution failed"
     return APIError("JOB_FAILED", msg, 409, retryable=False)
+
+
+def job_timeout(error: str = None) -> APIError:
+    return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
+
+
+def job_interrupted(error: str = None) -> APIError:
+    return APIError(
+        "JOB_INTERRUPTED",
+        error or "The agent restarted before this job finished",
+        409,
+        retryable=True,
+    )
 
 
 def model_not_found(detail: str = None) -> APIError:
