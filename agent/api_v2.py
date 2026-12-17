@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import iterate_in_threadpool
 
 from .error_codes import ALL as ALL_ERROR_CODES
-from . import param_rules
+from . import model_store, param_rules
 from .config import JOBS_DIR
 from .compute_process import run_in_process
 from .errors import (
@@ -171,6 +171,21 @@ class SupportParamValidateResponse(BaseModel):
 class V2ModelsAddRequest(BaseModel):
     """Request to add models to a slice job."""
     models: List[Dict[str, Any]]
+
+
+class V2StoredModel(BaseModel):
+    """A model in the model store, and where it stands (model-store)."""
+    key: str
+    matrix: List[float]
+
+
+class V2StoredModelsRequest(BaseModel):
+    """The models of a job, by key. Several make one plate, in this order."""
+    models: List[V2StoredModel]
+
+
+class V2ModelsMissingRequest(BaseModel):
+    keys: List[str]
 
 
 class V2CutRequest(BaseModel):
@@ -380,8 +395,7 @@ def _save_model_to_job(model_data: dict, input_path) -> None:
     Skips _validate_stl_bytes() only when
     model_data["validated"] is exactly True — set solely by upload_model_file()
     right after that same content already passed _validate_stl_bytes() once.
-    Any other source (use_model_from_job() reading another job's output,
-    add_models_to_slice_job() accepting arbitrary request bodies, or a future
+    Any other source (add_models_to_slice_job() accepting arbitrary request bodies, or a future
     write point that forgets to set the flag) defaults to "needs validation"
     (missing key, False, or any non-True value) and gets the full parse here —
     this is the only validation these sources ever receive before landing on disk.
@@ -457,6 +471,50 @@ class _LandedModel:
 @dataclass(frozen=True)
 class _SpooledModel:
     path: Path
+
+
+@dataclass(frozen=True)
+class _StoredModels:
+    """Models from the model store, each with its placing matrix (model-store)."""
+    items: Tuple[Tuple[str, Tuple[float, ...]], ...]
+
+
+def _stored_models(models: List[V2StoredModel]) -> _StoredModels:
+    """Check a request's stored models. MODEL_NOT_FOUND names the keys the
+    store does not hold, so the page uploads those and asks again."""
+    if not models:
+        raise missing_body("models list is empty")
+    for model in models:
+        if not model_store.is_key(model.key):
+            raise validation_error("model key must be a SHA-256 in lowercase hex")
+        problem = model_store.matrix_problem(model.matrix)
+        if problem is not None:
+            raise validation_error(problem)
+    gone = model_store.missing(model.key for model in models)
+    if gone:
+        raise model_not_found(f"Not in the model store: {', '.join(gone)}")
+    return _StoredModels(tuple((m.key, tuple(float(v) for v in m.matrix)) for m in models))
+
+
+async def _land_model(model_data: dict, input_path) -> None:
+    """_save_model_to_job, plus models named by key: those are placed and
+    written in a compute process, then the entry points at the file."""
+    stored = model_data.get("stored")
+    if not isinstance(stored, _StoredModels):
+        _save_model_to_job(model_data, input_path)
+        return
+    gone = model_store.missing(key for key, _ in stored.items)
+    if gone:
+        raise model_not_found(f"Not in the model store: {', '.join(gone)}")
+    tables_path = Path(input_path).with_suffix(INDEXED_SUFFIX)
+    one = len(stored.items) == 1
+    if not one:
+        tables_path.unlink(missing_ok=True)
+    await run_in_process(
+        model_store.write_placed, list(stored.items), str(input_path), str(tables_path) if one else None
+    )
+    del model_data["stored"]
+    model_data["landed"] = _LandedModel(Path(input_path))
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -1018,44 +1076,51 @@ async def upload_support_file(
     )
 
 
-@router.post("/slices/{job_id}/use-model-from/{source_job_id}", response_model=V2Response)
-async def use_model_from_job(job_id: str, source_job_id: str, source_file: str = "boolean.stl"):
+@router.post("/models/missing", response_model=V2Response)
+async def models_missing(request: V2ModelsMissingRequest):
+    """Which of these keys the model store does not hold (model-store)."""
+    for key in request.keys:
+        if not model_store.is_key(key):
+            raise validation_error("model key must be a SHA-256 in lowercase hex")
+    return V2Response(success=True, data={"missing": model_store.missing(request.keys)})
+
+
+@router.put("/models/{key}", response_model=V2Response)
+async def put_model(key: str, file: UploadFile = File(...)):
+    """Keep a model (the two tables) under the SHA-256 of its file (model-store).
+
+    Written to disk as it arrives, never held whole in memory.
     """
-    Reference an existing job's output file as the model for this slice job.
-    Avoids re-uploading large files that are already on the server.
-    """
-    if job_id not in _pending_jobs:
-        raise job_not_found(job_id)
-    _touch_pending(job_id)
+    if not model_store.is_key(key):
+        raise validation_error("model key must be a SHA-256 in lowercase hex")
+    if not model_store.has(key):
+        try:
+            await _put_model_stream(key, file)
+        except ValueError as exc:
+            raise invalid_model(f"model content is corrupted or format is invalid: {exc}")
+    return V2Response(success=True, data={"key": key})
 
-    source_dir = get_job_dir(source_job_id)
-    source_path = source_dir / "output" / source_file
-    if not source_path.exists():
-        source_path = source_dir / "input" / source_file
-    if not source_path.exists():
-        raise model_not_found(f"Source file '{source_file}' not found in job {source_job_id}")
 
-    try:
-        content = source_path.read_bytes()
-    except Exception as exc:
-        raise internal_error(f"Failed to read source file: {exc}")
+async def _put_model_stream(key: str, file: UploadFile) -> None:
+    # UploadFile.file is the spooled temp file Starlette already wrote; reading
+    # and hashing it is blocking work, so it leaves the event loop.
+    def chunks():
+        file.file.seek(0)
+        while chunk := file.file.read(4 * 1024 * 1024):
+            yield chunk
 
-    model_id = f"ref_{source_job_id}_{len(_pending_jobs[job_id]['models'])}"
-    _pending_jobs[job_id]["models"].append({
-        "id": model_id,
-        "filename": "model.stl",
-        "stl_data": content,
-        "type": "server_reference",
-        # Never pre-validated: this content comes from another job's output
-        # file, not from a request that went through _validate_stl_bytes().
-        "validated": False,
-    })
+    await asyncio.to_thread(model_store.put_stream, key, chunks())
 
-    return V2Response(
-        success=True,
-        message=f"Model referenced from job {source_job_id}/{source_file}",
-        data={"modelId": model_id, "sourceJobId": source_job_id},
-    )
+
+@router.post("/slices/{job_id}/stored-models", response_model=V2Response)
+async def use_stored_models(job_id: str, request: V2StoredModelsRequest):
+    """Give a job its model(s) from the model store, each where its matrix puts
+    it. In place of POST /upload: nothing is sent but keys and matrices."""
+    pending = _require_pending(job_id)
+    stored = _stored_models(request.models)
+    model_id = f"stored_{len(pending['models'])}"
+    pending["models"].append({"id": model_id, "type": "stored", "stored": stored})
+    return V2Response(success=True, message="Stored model(s) attached", data={"modelId": model_id})
 
 
 @router.post("/slices/{job_id}/execute", response_model=V2Response)
@@ -1100,7 +1165,7 @@ async def execute_slice_job(
 
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
+        await _land_model(pending["models"][0], input_path)
         # Land the separate support mesh (if uploaded) as input/support.stl.
         # run_slicing detects it and passes --import-support-stl to the slicer.
         support_blob = pending.get("support_stl")
@@ -1157,10 +1222,19 @@ async def generate_supports_only(job_id: str, background_tasks: BackgroundTasks)
     if not pending["models"]:
         raise model_not_found("No models have been added to this job")
 
+    sla_config = await _prepare_support_job(job_id, pending)
+    background_tasks.add_task(run_support_generation, job_id, sla_config)
+    return V2Response(success=True, message="Support generation started", data={"currentConfig": pending["config"]})
+
+
+async def _prepare_support_job(job_id: str, pending: dict) -> Optional[SLAConfig]:
+    """Make the job folder of a support generation and land its inputs; returns
+    the engine config to run it with. Shared with the one-click job, which runs
+    the generation itself instead of handing it to the queue."""
     try:
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
+        await _land_model(pending["models"][0], input_path)
         points_blob = pending.get("support_points")
         if points_blob is not None:
             write_support_points_input(job_dir, points_blob)
@@ -1172,9 +1246,8 @@ async def generate_supports_only(job_id: str, background_tasks: BackgroundTasks)
         sla_config = _convert_v2_config_to_sla(config)
         pending["model_saved"] = True
         pending["job_dir"] = str(job_dir)
-        background_tasks.add_task(run_support_generation, job_id, sla_config)
         _release_landed_model(pending, input_path)
-        return V2Response(success=True, message="Support generation started", data={"currentConfig": config})
+        return sla_config
     except APIError:
         raise
     except ValidationError as exc:
@@ -1210,7 +1283,7 @@ async def export_support_points_only(job_id: str, background_tasks: BackgroundTa
     try:
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
+        await _land_model(pending["models"][0], input_path)
         config = pending["config"]
         # Forced here as well as in the operation itself: with supports off the
         # engine skips the support point step and hands back an empty list with
@@ -1510,7 +1583,7 @@ async def generate_hollow_only(job_id: str, background_tasks: BackgroundTasks):
     try:
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
+        await _land_model(pending["models"][0], input_path)
         config = pending["config"]
         config["hollowing_enable"] = True
         sla_config = _convert_v2_config_to_sla(config)
@@ -1556,7 +1629,7 @@ async def cut_model(job_id: str, request: V2CutRequest, background_tasks: Backgr
     try:
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
+        await _land_model(pending["models"][0], input_path)
         pending["model_saved"] = True
         pending["job_dir"] = str(job_dir)
         background_tasks.add_task(run_cut_operation, job_id, request.cut_height, request.keep_mode)
@@ -2316,6 +2389,29 @@ async def apply_boundary_and_base_endpoint(
     )
 
 
+def _with_placed_model(key: str, matrix, fn, *args):
+    """Run ``fn(path, *args)`` on a stored model placed by *matrix*. In a compute process.
+
+    The placed tables are written out and read back, so *fn* gets exactly the
+    file an upload of the same model would have given it.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"model{INDEXED_SUFFIX}"
+        model_store.write_placed([(key, matrix)], None, path)
+        return fn(str(path), *args)
+
+
+def _stored_form_model(model_key: Optional[str], matrix: Optional[str]) -> Tuple[str, Tuple[float, ...]]:
+    """The (key, matrix) of a form that names a stored model in place of a file."""
+    try:
+        values = json.loads(matrix) if matrix else None
+    except ValueError:
+        values = None
+    return _stored_models([V2StoredModel(key=model_key, matrix=values if isinstance(values, list) else [])]).items[0]
+
+
 def _auto_orient_file(path: str, debug: bool) -> dict:
     """Read the STL and compute the surgical-guide orientation. Runs in a compute process."""
     import numpy as np
@@ -2330,9 +2426,11 @@ def _auto_orient_file(path: str, debug: bool) -> dict:
 
 @router.post("/auto-orient", response_model=V2Response)
 async def auto_orient_endpoint(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
     mode: int = Form(2),
     debug: bool = Form(False),
+    model_key: Optional[str] = Form(None),
+    matrix: Optional[str] = Form(None),
 ):
     """
     Compute dental auto-orientation Euler angles for an uploaded model.
@@ -2356,14 +2454,22 @@ async def auto_orient_endpoint(
             message=f"auto-orient mode {mode} is not supported on the backend yet",
         )
 
-    with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tmp:
-        tmp.write(await file.read())
-        tmp_path = tmp.name
+    if isinstance(model_key, str):
+        # model-store: the model is already here; nothing was uploaded.
+        detail = await run_in_process(
+            _with_placed_model, *_stored_form_model(model_key, matrix), _auto_orient_file, debug
+        )
+    else:
+        if file is None:
+            raise missing_body("No file provided")
+        with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tmp:
+            tmp.write(await file.read())
+            tmp_path = tmp.name
 
-    try:
-        detail = await run_in_process(_auto_orient_file, tmp_path, debug)
-    finally:
-        os.unlink(tmp_path)
+        try:
+            detail = await run_in_process(_auto_orient_file, tmp_path, debug)
+        finally:
+            os.unlink(tmp_path)
 
     data = {"rotation_rad": detail["rotation_rad"]}
     if debug:
@@ -2460,8 +2566,10 @@ async def classify_model_endpoint(file: UploadFile = File(...)):
 
 @router.post("/confirm-model-type", response_model=V2Response)
 async def confirm_model_type_endpoint(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
     target_type: str = Form(...),
+    model_key: Optional[str] = Form(None),
+    matrix: Optional[str] = Form(None),
 ):
     """
     Confirm whether an uploaded dental STL model is of a specified type.
@@ -2475,12 +2583,6 @@ async def confirm_model_type_endpoint(
 
     from .model_classifier import DentalModelType
 
-    if not file or not file.filename:
-        raise missing_body("No file provided")
-
-    if not file.filename.lower().endswith(_MODEL_SUFFIXES):
-        raise validation_error(f"Only {' and '.join(_MODEL_SUFFIXES)} files are supported")
-
     try:
         parsed_target = DentalModelType(target_type)
     except ValueError:
@@ -2488,6 +2590,19 @@ async def confirm_model_type_endpoint(
             f"Invalid target_type '{target_type}'. "
             f"Must be one of: {', '.join(t.value for t in DentalModelType)}"
         )
+
+    if isinstance(model_key, str):
+        # model-store: the model is already here; nothing was uploaded.
+        confirmed = await run_in_process(
+            _with_placed_model, *_stored_form_model(model_key, matrix), _confirm_file, parsed_target
+        )
+        return V2Response(success=True, data={"confirmed": confirmed})
+
+    if not file or not file.filename:
+        raise missing_body("No file provided")
+
+    if not file.filename.lower().endswith(_MODEL_SUFFIXES):
+        raise validation_error(f"Only {' and '.join(_MODEL_SUFFIXES)} files are supported")
 
     try:
         content = await file.read()
@@ -2564,6 +2679,14 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             }
             if "ortho_progress" in status_data:
                 response_data["orthoProgress"] = status_data["ortho_progress"]
+            # model-store: the result is already in the store under this key,
+            # so a later job names it instead of getting it uploaded back.
+            if status_data.get("ortho_result_model"):
+                response_data["orthoResultModel"] = status_data["ortho_result_model"]
+            from . import auto_process
+            items = auto_process.snapshot(job_id)
+            if items is not None:
+                response_data["autoProcess"] = items
 
             # Slice progress (percent + STAGE_* identifier) lives in the agent's
             # in-memory store, not status.json. The field is OMITTED entirely when
@@ -2673,30 +2796,27 @@ async def ortho_process(job_id: str, request: V2OrthoProcessRequest, background_
     if not pending["models"]:
         raise model_not_found("No models have been added to this job")
 
+    await _prepare_ortho_job(job_id, pending)
+
+    from .ortho_pipeline import run_ortho_pipeline
+
+    background_tasks.add_task(run_ortho_pipeline, job_id, **_ortho_params(request))
+    return V2Response(success=True, message="Ortho processing pipeline started", data={"jobId": job_id})
+
+
+def _ortho_params(request: V2OrthoProcessRequest) -> Dict[str, Any]:
+    """The keyword arguments run_ortho_pipeline takes."""
+    return request.model_dump()
+
+
+async def _prepare_ortho_job(job_id: str, pending: dict) -> None:
+    """Make the job folder of an ortho run and land its model. Shared with the one-click job."""
     try:
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
-        _save_model_to_job(pending["models"][0], input_path)
-        del _pending_jobs[job_id]
+        await _land_model(pending["models"][0], input_path)
+        _pending_jobs.pop(job_id, None)
         _discard_spool(job_id)
-
-        from .ortho_pipeline import run_ortho_pipeline
-
-        background_tasks.add_task(
-            run_ortho_pipeline,
-            job_id,
-            hollowing_min_thickness=request.hollowing_min_thickness,
-            hollowing_quality=request.hollowing_quality,
-            hollowing_closing_distance=request.hollowing_closing_distance,
-            bottom_z_threshold=request.bottom_z_threshold,
-            extension_distance=request.extension_distance,
-            hex_cell_radius=request.hex_cell_radius,
-            hex_wall_thickness=request.hex_wall_thickness,
-            hex_grid_count=request.hex_grid_count,
-            hex_pyramid_height=request.hex_pyramid_height,
-            drain_hole_radius=request.drain_hole_radius,
-        )
-        return V2Response(success=True, message="Ortho processing pipeline started", data={"jobId": job_id})
     except APIError:
         raise
     except Exception as exc:

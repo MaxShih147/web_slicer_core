@@ -118,15 +118,64 @@ hand-maintained prose and is left untouched by --write. -->
 
 ---
 
-### `POST /api/v2/slices/{job_id}/use-model-from/{source_job_id}`
+### `POST /api/v2/models/missing`
 
-從另一個 job 的輸出複製模型，避免重新上傳。
+問模型存放區缺哪些模型（以內容指紋查）。
+
+錯誤：
+
+- VALIDATION_ERROR // 指紋不是 64 個小寫十六進位字元
+
+---
+
+### `PUT /api/v2/models/{key}`
+
+把模型（兩張表）存進模型存放區。`key` 是檔案內容的 SHA-256。
+
+錯誤：
+
+- VALIDATION_ERROR // 指紋格式不符
+- INVALID_MODEL // 內容不是兩張表，或內容與指紋不符
+
+---
+
+### `POST /api/v2/slices/{job_id}/stored-models`
+
+讓工作使用模型存放區的模型，每個模型附上位置矩陣。多個模型依序合成一盤。
 
 錯誤：
 
 - JOB_NOT_FOUND
-- MODEL_NOT_FOUND // source 檔案不存在
-- INTERNAL_ERROR
+- VALIDATION_ERROR // 指紋或矩陣格式不符
+- MISSING_BODY // 清單是空的
+- MODEL_NOT_FOUND // 存放區沒有這個模型（訊息列出缺的指紋），畫面補傳後重送
+
+---
+
+### `POST /api/v2/auto-process`
+
+一鍵處理整串：一個工作、佔一個排隊位置。進度由 `GET /slices/{jobId}` 的 `autoProcess` 回報。
+
+錯誤：
+
+- MISSING_BODY // 清單是空的
+- VALIDATION_ERROR
+- MODEL_NOT_FOUND // 存放區沒有清單內的模型
+
+每個模型自己的失敗寫在 `autoProcess.items[].code`，不讓整串失敗。
+
+---
+
+### `POST /api/v2/auto-process/{job_id}/items/{index}/placement`
+
+畫面回報第 index 個模型轉正落地後的位置，該模型隨即開始處理。
+
+錯誤：
+
+- JOB_NOT_FOUND
+- VALIDATION_ERROR // 這個模型目前不在等位置
+- MODEL_NOT_FOUND
+- SUPPORT_PARAM_INVALID 等設定檢查錯誤（與 `PUT /config` 相同）
 
 ---
 

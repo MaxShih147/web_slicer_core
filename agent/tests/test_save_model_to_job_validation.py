@@ -5,8 +5,6 @@ validation dedup.
 Covers the "validated" provenance flag on pending["models"] items:
   - upload_model_file() sets validated=True, and _save_model_to_job() skips
     the second full trimesh.load() parse for that item
-  - use_model_from_job() never sets validated=True; _save_model_to_job()
-    still fully validates it (and still rejects invalid/corrupt content)
   - a validated flag that is missing, False, or any non-True value still
     triggers full validation (fail-safe default)
   - add_models_to_slice_job() accepts an arbitrary client-supplied dict; a
@@ -79,53 +77,6 @@ class TestUploadModelFileSetsValidatedFlag:
 
         assert calls == []
         assert out_path.read_bytes() == content
-
-
-class TestUseModelFromJobStillValidates:
-    def test_appends_without_validated_true(self, job_id):
-        source_job_id = f"test_d5_src_{uuid.uuid4().hex}"
-        source_dir = get_job_dir(source_job_id)
-        (source_dir / "output").mkdir(parents=True, exist_ok=True)
-        content = _valid_stl_bytes()
-        (source_dir / "output" / "boolean.stl").write_bytes(content)
-        try:
-            asyncio.run(api_v2.use_model_from_job(job_id, source_job_id, "boolean.stl"))
-            model_data = api_v2._pending_jobs[job_id]["models"][0]
-            assert model_data.get("validated") is not True
-            assert model_data["stl_data"] == content
-        finally:
-            shutil.rmtree(source_dir, ignore_errors=True)
-
-    def test_save_still_fully_validates_referenced_content(self, job_id, tmp_path, monkeypatch):
-        source_job_id = f"test_d5_src_{uuid.uuid4().hex}"
-        source_dir = get_job_dir(source_job_id)
-        (source_dir / "output").mkdir(parents=True, exist_ok=True)
-        content = _valid_stl_bytes()
-        (source_dir / "output" / "boolean.stl").write_bytes(content)
-        try:
-            asyncio.run(api_v2.use_model_from_job(job_id, source_job_id, "boolean.stl"))
-            model_data = api_v2._pending_jobs[job_id]["models"][0]
-
-            calls = _spy_on_validate(monkeypatch)
-            api_v2._save_model_to_job(model_data, tmp_path / "model.stl")
-            assert len(calls) == 1
-        finally:
-            shutil.rmtree(source_dir, ignore_errors=True)
-
-    def test_save_still_rejects_corrupt_referenced_content(self, job_id, tmp_path):
-        source_job_id = f"test_d5_src_{uuid.uuid4().hex}"
-        source_dir = get_job_dir(source_job_id)
-        (source_dir / "output").mkdir(parents=True, exist_ok=True)
-        (source_dir / "output" / "boolean.stl").write_bytes(b"not a real stl")
-        try:
-            asyncio.run(api_v2.use_model_from_job(job_id, source_job_id, "boolean.stl"))
-            model_data = api_v2._pending_jobs[job_id]["models"][0]
-
-            with pytest.raises(APIError) as excinfo:
-                api_v2._save_model_to_job(model_data, tmp_path / "model.stl")
-            assert excinfo.value.code == "INVALID_MODEL"
-        finally:
-            shutil.rmtree(source_dir, ignore_errors=True)
 
 
 class TestMissingOrFalseFlagStillValidates:

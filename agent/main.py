@@ -42,7 +42,7 @@ from .api_v2 import (
     pending_job_spool_loop,
     clear_pending_spool,
 )
-from . import power_throttling
+from . import auto_process, model_store, power_throttling
 from .cors import cors_origins as _cors_origins, enable_cors as _enable_cors, cors_headers_for_request
 from .origin_write_guard import OriginWriteGuardMiddleware
 from .errors import file_not_found, job_not_found
@@ -95,9 +95,23 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).warning("Could not mark unfinished jobs", exc_info=True)
     spool_task = asyncio.create_task(pending_job_spool_loop())
+    store_task = asyncio.create_task(_model_store_purge_loop())
     yield
     cleanup_task.cancel()
     spool_task.cancel()
+    store_task.cancel()
+
+
+async def _model_store_purge_loop() -> None:
+    """model-store: at startup and once a day, drop models unused for KEEP_DAYS."""
+    while True:
+        try:
+            removed = await asyncio.to_thread(model_store.purge_stale)
+            if removed:
+                logging.getLogger(__name__).info("Model store: removed %d unused model(s)", removed)
+        except Exception:
+            logging.getLogger(__name__).warning("Model store purge failed", exc_info=True)
+        await asyncio.sleep(86400)
 
 
 app = FastAPI(
@@ -165,6 +179,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Include v2 API router (DS-Online compatible)
 app.include_router(v2_router)
+app.include_router(auto_process.router)
 
 
 @app.get("/")
@@ -177,7 +192,7 @@ async def root():
         "cli_available": SLICER_ENGINE_CLI.exists(),
         # What this version understands beyond the first release; the page sends
         # the older form to a backend that does not list it.
-        "capabilities": ["indexed_mesh_v1", "ortho_result_indexed_v1"],
+        "capabilities": ["indexed_mesh_v1", "ortho_result_indexed_v1", "model_store_v1", "auto_process_job_v1"],
     }
 
 

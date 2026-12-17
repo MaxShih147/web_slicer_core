@@ -17,9 +17,11 @@ This eliminates 15+ HTTP round-trips and ~43MB of transfer, replacing them
 with a single upload (~2MB) and download (~3.7MB).
 """
 
+import asyncio
 import json
 import logging
 import math
+import os
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -995,6 +997,27 @@ def _ortho_pipeline_in_process(job_id: str, params: dict) -> None:
     asyncio.run(_run_ortho_pipeline_steps(job_id, **params))
 
 
+def _keep_result_in_model_store(job_id: str) -> None:
+    """Put the finished result in the model store and say so in the status
+    (model-store): the page then names it in later jobs, no upload. Best
+    effort - without the key the page uploads the model as it always did."""
+    from . import model_store
+
+    job_dir = get_job_dir(job_id)
+    result = job_dir / "output" / f"ortho_result{INDEXED_SUFFIX}"
+    status_file = job_dir / "status.json"
+    try:
+        status_data = json.loads(status_file.read_text())
+        if status_data.get("status") != "completed" or not result.is_file():
+            return
+        status_data["ortho_result_model"] = model_store.adopt_file(result)
+        tmp = status_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status_data))
+        os.replace(tmp, status_file)
+    except Exception:
+        logger.warning(f"[ortho_pipeline:{job_id}] result not kept in the model store", exc_info=True)
+
+
 @serialized_engine_job
 async def run_ortho_pipeline(job_id: str, **params):
     """Run the ortho pipeline for ``job_id`` in a process of its own.
@@ -1008,6 +1031,7 @@ async def run_ortho_pipeline(job_id: str, **params):
             _ortho_pipeline_in_process, job_id, params,
             timeout_sec=time_limit(ORTHO_PIPELINE_TIMEOUT_SEC),
         )
+        await asyncio.to_thread(_keep_result_in_model_store, job_id)
     except Exception as e:
         logger.exception(f"[ortho_pipeline:{job_id}] Pipeline process failed")
         status_file = get_job_dir(job_id) / "status.json"
