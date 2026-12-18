@@ -31,7 +31,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from .error_codes import ALL as ALL_ERROR_CODES
 from . import model_store, param_rules
-from .config import JOBS_DIR
+from .config import JOBS_DIR, engines_read_tables
 from .compute_process import run_in_process
 from .errors import (
     APIError,
@@ -406,8 +406,10 @@ def _save_model_to_job(model_data: dict, input_path) -> None:
     if isinstance(landed, _LandedModel):
         if not landed.path.is_file():
             raise model_not_found("The model saved for this job is no longer on disk")
-        if not _same_file(landed.path, Path(input_path)):
-            shutil.copyfile(landed.path, input_path)
+        # Under its own kind: tables landed alone must not end up named .stl.
+        target = Path(input_path).with_suffix(landed.path.suffix)
+        if not _same_file(landed.path, target):
+            shutil.copyfile(landed.path, target)
         return
     spooled = model_data.get("spooled")
     if isinstance(spooled, _SpooledModel):
@@ -507,14 +509,22 @@ async def _land_model(model_data: dict, input_path) -> None:
     if gone:
         raise model_not_found(f"Not in the model store: {', '.join(gone)}")
     tables_path = Path(input_path).with_suffix(INDEXED_SUFFIX)
-    one = len(stored.items) == 1
-    if not one:
+    # Engines that read the tables get those alone: the STL is 0.9 s and
+    # 258 MB per 5M triangles, written only to be read once.
+    tables_only = await asyncio.to_thread(engines_read_tables)
+    keep_tables = tables_only or len(stored.items) == 1
+    if tables_only:
+        Path(input_path).unlink(missing_ok=True)
+    elif not keep_tables:
         tables_path.unlink(missing_ok=True)
     await run_in_process(
-        model_store.write_placed, list(stored.items), str(input_path), str(tables_path) if one else None
+        model_store.write_placed,
+        list(stored.items),
+        None if tables_only else str(input_path),
+        str(tables_path) if keep_tables else None,
     )
     del model_data["stored"]
-    model_data["landed"] = _LandedModel(Path(input_path))
+    model_data["landed"] = _LandedModel(tables_path if tables_only else Path(input_path))
 
 
 def _same_file(a: Path, b: Path) -> bool:

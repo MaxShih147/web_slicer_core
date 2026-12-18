@@ -34,6 +34,7 @@ from .sla_operations import (
     _STDERR_CHUNK_SIZE,  # noqa: F401
 )
 from .slicing_classifier import classify_slice_result
+from .stl_io import engine_copy
 
 logger = logging.getLogger(__name__)
 
@@ -604,7 +605,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                 job_id,
             )
 
-        cmd.append(str(input_file))
+        cmd.append(str(engine_copy(input_file)))
 
         # [layer-rle] Emit layers as PRZ-compatible RLE (not PNG) so the PRZ
         # download reads them verbatim — no PNG encode (slice) / decode
@@ -670,7 +671,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
             exit_code=returncode,
             stdout=stdout,
             stderr=stderr,
-            input_filename=input_file.name,
+            input_filename=engine_copy(input_file).name,
             output_file_exists=output_file.exists(),
         )
         if failure is not None:

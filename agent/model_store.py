@@ -187,16 +187,22 @@ def _placed_tables_from_file(path) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def write_placed(items: Sequence[Placed], stl_path=None, tables_path=None) -> None:
-    """Write the placed models as one binary STL (the engine's input), in the
-    order given, and/or as the two tables (one model only).
+    """Write the placed models, in the order given, as one binary STL and/or
+    as the two tables. Both hold the same triangles in the same order, so an
+    engine reads the same model from either.
 
     Runs in a compute process: a 10M model is 190 MB in and 500 MB out.
     """
-    if tables_path is not None and len(items) != 1:
-        raise ValueError("the two tables hold one model")
     placed = [_placed(key, matrix) for key, matrix in items]
-    if tables_path is not None:
+    if tables_path is not None and len(placed) == 1:
         write_indexed_mesh(tables_path, *placed[0][:2])
+    elif tables_path is not None:
+        starts = np.cumsum([0] + [len(vertices) for vertices, _, _ in placed[:-1]])
+        write_indexed_mesh(
+            tables_path,
+            np.concatenate([vertices for vertices, _, _ in placed]),
+            np.concatenate([faces + np.uint32(start) for (_, faces, _), start in zip(placed, starts)]),
+        )
     if stl_path is None:
         return
     with open(stl_path, "wb") as f:

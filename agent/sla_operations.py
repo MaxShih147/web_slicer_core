@@ -32,6 +32,7 @@ from .config import HOLLOW_ENGINE_CLI, SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
 from .preview_scale import preview_scale_for
+from .stl_io import engine_copy
 from .support_classifier import SupportClassification, classify_support_result
 
 logger = logging.getLogger(__name__)
@@ -677,7 +678,7 @@ async def generate_supports(
     braces_dir.mkdir(parents=True, exist_ok=True)
     cmd.extend(["--export-brace-stls", str(braces_dir)])
 
-    cmd.append(str(input_file))
+    cmd.append(str(engine_copy(input_file)))
 
     returncode, stdout, stderr = await run_prusa_cli(
         cmd, stderr_file, stdout_file, timeout_sec=time_limit(SUPPORT_GENERATION_TIMEOUT_SEC)
@@ -870,7 +871,7 @@ async def export_support_points(
         str(SLICER_ENGINE_CLI),
         "--export-support-points", str(points_file),
         "--load", str(config_file),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file, stdout_file)
@@ -948,7 +949,7 @@ async def slice_model(
     if config.supports_enable:
         cmd.append("--export-support-stl")
 
-    cmd.append(str(input_file))
+    cmd.append(str(engine_copy(input_file)))
 
     returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file)
 
@@ -1030,7 +1031,7 @@ async def generate_hollow(
         f"--hollowing-quality={config.hollowing_quality}",
         f"--hollowing-closing-distance={config.hollowing_closing_distance}",
         "--output", str(hollow_stl),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_prusa_cli(
@@ -1268,7 +1269,7 @@ async def cut_with_plane(
         f"--cut={cut_config.cut_height}",
         "--export-stl",
         "--output", str(combined_stl),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file)

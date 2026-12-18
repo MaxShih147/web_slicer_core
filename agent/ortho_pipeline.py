@@ -43,6 +43,7 @@ from .sla_operations import (
     load_trimesh,
     time_limit,
 )
+from .config import engines_read_tables
 from .stl_io import INDEXED_SUFFIX, backend_copy, write_indexed_mesh
 
 logger = logging.getLogger(__name__)
@@ -735,10 +736,14 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
             mesh.remove_unreferenced_vertices()
             stats["boundary_welded"] = welded
 
-    mesh.export(str(out_path))
+    # The STL is the engine's; one that reads the tables below needs none.
+    if engines_read_tables():
+        Path(out_path).unlink(missing_ok=True)
+    else:
+        mesh.export(str(out_path))
     # The same mesh as the two tables, for this pipeline's own later steps:
     # reading the STL back welds every corner again (6 s on a 5M scan), the
-    # tables need only their vertices checked. The STL is the engine's.
+    # tables need only their vertices checked.
     write_indexed_mesh(Path(out_path).with_suffix(INDEXED_SUFFIX), mesh.vertices, mesh.faces)
     return stats
 

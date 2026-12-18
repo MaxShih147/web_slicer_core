@@ -332,6 +332,13 @@ def indexed_to_stl_bytes(data) -> bytes:
     return buffer.getvalue()
 
 
+def engine_copy(stl_path) -> Path:
+    """The file to hand an engine: the STL when there is one, else the tables
+    landed in its place (config.engines_read_tables)."""
+    stl_path = Path(stl_path)
+    return stl_path if stl_path.exists() else stl_path.with_suffix(INDEXED_SUFFIX)
+
+
 def backend_copy(stl_path) -> Path:
     """The indexed tables kept beside a job's STL, else the STL itself."""
     tables = Path(stl_path).with_suffix(INDEXED_SUFFIX)
