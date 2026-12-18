@@ -15,7 +15,7 @@ from agent.prz_encoder import sl1_layer_names
 
 
 # 常見的非層檔（設定檔 / 縮圖），任何情況都不應被計入層數。
-_CONFIG_FILES = ["config.ini", "prusaslicer.ini", "config.json"]
+_CONFIG_FILES = ["config.ini", "engine.ini", "config.json"]
 _THUMBNAIL = "thumbnail/thumbnail400x400.png"
 
 

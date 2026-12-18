@@ -558,14 +558,19 @@ def parse_prz(data: bytes) -> PrzFile:
 
 # ---------- .sl1 RLE-layer → PNG (single-layer decode, shared) ----------
 
-def sl1_display_resolution(zf) -> Optional[tuple[int, int]]:
-    """從已開啟的 .sl1 ZipFile 的 prusaslicer.ini 取得 (width, height) 像素解析度。
+# 切片引擎寫進 .sl1 的設定檔（含 display_pixels_x / display_pixels_y）。
+# 只讀這個檔名：舊引擎的檔名不再支援（升級時已清掉舊引擎產生的 jobs）。
+SL1_ENGINE_INI = "engine.ini"
 
-    prusaslicer.ini 缺失或 display_pixels_x / display_pixels_y 無法解析時回傳 None
+
+def sl1_display_resolution(zf) -> Optional[tuple[int, int]]:
+    """從已開啟的 .sl1 ZipFile 的 engine.ini 取得 (width, height) 像素解析度。
+
+    engine.ini 缺失或 display_pixels_x / display_pixels_y 無法解析時回傳 None
     （由呼叫端決定 raise 或降級為 404，見 design D3）。
     """
     try:
-        ini = zf.read("prusaslicer.ini").decode("utf-8", "ignore")
+        ini = zf.read(SL1_ENGINE_INI).decode("utf-8", "ignore")
     except Exception:
         return None
     width = height = None
@@ -585,7 +590,7 @@ def sl1_display_resolution(zf) -> Optional[tuple[int, int]]:
 def rle_layer_to_png(zf, layer_name: str) -> Optional[bytes]:
     """將 .sl1 內單一 RLE 層檔解碼為 PNG bytes（單一真值解碼路徑，design D3）。
 
-    回傳 Optional[bytes]：當 prusaslicer.ini 缺失或 display_pixels 解析失敗（無法
+    回傳 Optional[bytes]：當 engine.ini 缺失或 display_pixels 解析失敗（無法
     取得解析度）時回傳 None，由呼叫端決定失敗語意——單層端點回 None → 404、
     整包 layers.zip 於 None 時 raise。
     """

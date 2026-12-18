@@ -143,7 +143,7 @@ class TestStep0ModelMismatch:
         assert result.error_code == MODEL_MISMATCH_CODE
 
     def test_accepts_raw_bytes(self):
-        """run_prusa_cli hands back bytes, not str."""
+        """run_engine_cli hands back bytes, not str."""
         result = classify_support_result(
             stdout=b"",
             stderr=MODEL_MISMATCH_MARKER.encode("utf-8"),
@@ -382,7 +382,7 @@ class TestStep5FailClosed:
 
 class TestByteInputs:
     def test_accepts_raw_bytes_from_cli(self):
-        """run_prusa_cli returns bytes; classifier must handle them directly."""
+        """run_engine_cli returns bytes; classifier must handle them directly."""
         result = classify_support_result(
             stdout=b"(includes supports and pad)",
             stderr=b"",

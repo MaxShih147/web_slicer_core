@@ -10,7 +10,7 @@ true. Now: non-empty stderr is preserved verbatim in `error`; the canned
 message is only a fallback for the (rare) case of truly empty stderr, and no
 longer guesses a reason.
 
-Isolated by monkeypatching agent.sla_operations.run_prusa_cli — the real
+Isolated by monkeypatching agent.sla_operations.run_engine_cli — the real
 slicer binary is never invoked. Async is driven synchronously via
 asyncio.run (no pytest-asyncio dependency), matching test_run_support_generation.py.
 """
@@ -24,9 +24,9 @@ from agent.models import CutConfig, SLAConfig
 
 
 def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
-    """Replace run_prusa_cli with a fake that never launches a process."""
+    """Replace run_engine_cli with a fake that never launches a process."""
 
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+    async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         if stdout_file:
             with open(stdout_file, "wb") as f:
                 f.write(stdout)
@@ -35,7 +35,7 @@ def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
                 f.write(stderr)
         return returncode, stdout, stderr
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
 
 @pytest.fixture

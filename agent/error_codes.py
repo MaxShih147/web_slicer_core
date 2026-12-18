@@ -193,7 +193,7 @@ _MESH: Tuple[ErrorCodeSpec, ...] = (
         http_status=422,
         retryable=False,
         owner="python",
-        note="PrusaSlicer 無法產生 hollow interior mesh（幾何太薄、太複雜等）",
+        note="切片引擎無法產生 hollow interior mesh（幾何太薄、太複雜等）",
     ),
 )
 

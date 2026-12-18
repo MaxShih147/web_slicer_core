@@ -41,7 +41,7 @@ def _make_job(tmp_path, monkeypatch, *, mode: str, n: int, with_ini: bool = True
     with zipfile.ZipFile(out_dir / "model.sl1", "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("config.ini", "printTime = 100\n")
         if with_ini:
-            zf.writestr("prusaslicer.ini", f"display_pixels_x = {_W}\ndisplay_pixels_y = {_H}\n")
+            zf.writestr("engine.ini", f"display_pixels_x = {_W}\ndisplay_pixels_y = {_H}\n")
         for i, g in enumerate(grays):
             if mode == "rle":
                 zf.writestr(f"model{i:05d}.rle", _rle_encode_layer(g))
@@ -95,7 +95,7 @@ def test_index_out_of_range_returns_none(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_rle_missing_resolution_returns_none(tmp_path, monkeypatch):
-    # 無 prusaslicer.ini → rle_layer_to_png 回 None → 上層回 None（→404）
+    # 無 engine.ini → rle_layer_to_png 回 None → 上層回 None（→404）
     job_id, _ = _make_job(tmp_path, monkeypatch, mode="rle", n=2, with_ini=False)
 
     assert jobs.get_layer_png_from_sl1(job_id, 0) is None

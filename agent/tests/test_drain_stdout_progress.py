@@ -11,7 +11,7 @@ fix is for the drain to accumulate what it reads rather than for the call site
 to pass a placeholder.
 
 Driven synchronously via _run() so it does not depend on pytest-asyncio,
-matching test_run_prusa_cli_streams.py.
+matching test_run_engine_cli_streams.py.
 """
 
 import asyncio

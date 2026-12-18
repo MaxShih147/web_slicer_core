@@ -1028,7 +1028,7 @@ async def execute_slice_job(
     """
     Execute the slice job (start slicing).
 
-    This triggers the actual PrusaSlicer process.
+    This triggers the actual slicing engine process.
     """
     started = time.perf_counter()
     if job_id not in _pending_jobs:
@@ -1495,7 +1495,7 @@ async def cut_model(job_id: str, request: V2CutRequest, background_tasks: Backgr
     """
     Cut model at specified Z height.
 
-    This uses PrusaSlicer's --cut option to split the model into upper and lower parts.
+    This uses the slicing engine's --cut option to split the model into upper and lower parts.
     The upper part can be fetched via GET /api/jobs/{job_id}/cut.stl
     """
     if request.keep_mode not in ("both", "upper", "lower"):
@@ -1705,7 +1705,7 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
         raise invalid_model(f"Failed to load hollow mesh: {exc}")
 
     try:
-        # PrusaSlicer centers the model's bounding box at origin before hollowing.
+        # The engine centers the model's bounding box at origin before hollowing.
         # Undo this by translating the hollow mesh by the input model's bbox center.
         input_model_path = get_input_model_path(job_id)
         if input_model_path is not None:
@@ -1868,15 +1868,15 @@ async def get_preview_zip_v2(job_id: str):
 
     job_dir = get_job_dir(job_id)
     sl1_path = job_dir / "output" / "model.sl1"
-    prusa_preview_path = job_dir / "output" / "model_preview.zip"
+    engine_preview_path = job_dir / "output" / "model_preview.zip"
     preview_path = job_dir / "output" / "preview.zip"
 
     if not sl1_path.exists():
         raise file_not_found(".sl1 archive not found")
 
-    # Prefer PrusaSlicer-generated preview ZIP (much faster)
-    if prusa_preview_path.exists():
-        resp = FileResponse(prusa_preview_path, media_type="application/zip", filename="preview.zip")
+    # Prefer the engine-generated preview ZIP (much faster)
+    if engine_preview_path.exists():
+        resp = FileResponse(engine_preview_path, media_type="application/zip", filename="preview.zip")
         _set_srv_handle(resp, started)
         return resp
 
@@ -1896,7 +1896,7 @@ async def get_preview_zip_v2(job_id: str):
 def _rle_sl1_to_png_zip(sl1_path) -> bytes:
     """[layer-rle] Convert an RLE-layer .sl1 to a ZIP of layer PNGs on demand.
 
-    Used by the layers.zip endpoint when PrusaSlicer emitted RLE layers (the
+    Used by the layers.zip endpoint when the engine emitted RLE layers (the
     fast PRZ path) but a PNG-expecting consumer (rare frontend fallback) asks
     for layer PNGs. The decoded bitmaps are identical to the original PNG path.
     """
@@ -1926,7 +1926,7 @@ def _rle_sl1_to_png_zip(sl1_path) -> bytes:
 async def get_layers_zip_v2(job_id: str):
     """
     Get layer PNGs as a ZIP. Standard PNG .sl1 is served directly (zero
-    processing). If PrusaSlicer emitted RLE layers (fast PRZ path), they are
+    processing). If the engine emitted RLE layers (fast PRZ path), they are
     converted back to PNG on demand for this rare PNG-expecting fallback.
     """
     status_data = _job_status_or_raise(job_id)
@@ -2549,7 +2549,7 @@ async def get_slice_gcode(job_id: str, response: Response = None):
     """
     Get G-code for the slice job.
 
-    Note: PrusaSlicer SLA output is .sl1 (images), not G-code.
+    Note: the engine SLA output is .sl1 (images), not G-code.
     This endpoint returns metadata about the slicing result.
     """
     started = time.perf_counter()
@@ -2880,7 +2880,7 @@ def _extract_sla_from_mechado(
     """從完整三段式 mechado config 萃取 SLAConfig 切片參數（回傳 dict，未建模）。
 
     方案 B（單一真相）：DS-Online 前端只送一份完整 mechado config（含 Machine /
-    Print / Advanced 三段），後端由此萃取出 prusa 切片所需的 snake_case 欄位。
+    Print / Advanced 三段），後端由此萃取出引擎切片所需的 snake_case 欄位。
 
     與 `_convert_v2_config_to_sla` 的差異：本函式理解三段式巢狀結構，並涵蓋
     `Machine` 與 `Advanced` 區段（舊函式僅讀 `Print` 或頂層 snake，會丟失這兩段）。
@@ -2901,8 +2901,8 @@ def _extract_sla_from_mechado(
         沒收到時開關維持 SLAConfig 預設（關閉）。
       - 任一來源欄位缺失時，留給 SLAConfig 預設值，不拋錯（僅記 log）。
 
-    NOTE: 萃取出的 `anti_aliasing_level` 為切片控制值（Prusa 刻度 0/1/2），僅供
-    SLAConfig / prusa_slicer_fork 使用，不代表 PRZ 最終的顯示內容。
+    NOTE: 萃取出的 `anti_aliasing_level` 為切片控制值（引擎刻度 0/1/2），僅供
+    SLAConfig / 切片引擎使用，不代表 PRZ 最終的顯示內容。
     """
     machine = mechado.get("Machine") or {}
     print_c = mechado.get("Print") or {}

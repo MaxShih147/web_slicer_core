@@ -137,7 +137,6 @@ def captured_argv(tmp_path, monkeypatch):
     job_dir = tmp_path / JOB
     (job_dir / "input").mkdir(parents=True)
     (job_dir / "output").mkdir()
-    monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
 
     argv = []
 
@@ -207,7 +206,7 @@ def captured_cli(tmp_path, monkeypatch):
         argv.extend(cmd)
         return 1, b"", b""  # non-zero: slice_model returns early
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_cli)
     return argv
 
 

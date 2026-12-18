@@ -11,7 +11,7 @@ future reader would trust by mistake). Now every field in both families is
 reset to SLAConfig()'s own default.
 
 Isolated the same way as test_run_support_generation.py: agent.jobs.JOBS_DIR
-monkeypatched to a tmp dir, agent.sla_operations.run_prusa_cli stubbed so the
+monkeypatched to a tmp dir, agent.sla_operations.run_engine_cli stubbed so the
 real slicer binary is never invoked.
 """
 
@@ -34,7 +34,7 @@ def job(tmp_path, monkeypatch):
 
 
 def _stub_cli(monkeypatch, *, stdout=b"(includes supports and pad)\n", stderr=b"", returncode=0):
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+    async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         if stdout_file:
             with open(stdout_file, "wb") as f:
                 f.write(stdout)
@@ -43,7 +43,7 @@ def _stub_cli(monkeypatch, *, stdout=b"(includes supports and pad)\n", stderr=b"
                 f.write(stderr)
         return returncode, stdout, stderr
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
 
 _NON_DEFAULT_SUPPORT_PAD_OVERRIDES = {

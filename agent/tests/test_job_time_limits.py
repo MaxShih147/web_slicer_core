@@ -64,11 +64,11 @@ class TestTimeLimitOverride:
 
 
 def _timing_out_cli(monkeypatch, seen):
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+    async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         seen["timeout_sec"] = timeout_sec
         raise EngineTimeoutError(timeout_sec)
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
 
 class TestHollowLimit:
@@ -154,7 +154,6 @@ def _run_slicing_with(monkeypatch, engine, limit):
         return engine
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
     monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, str(limit))
     asyncio.run(asyncio.wait_for(jobs.run_slicing(JOB), timeout=5))
 
@@ -205,7 +204,7 @@ class TestGuideHoleStage:
             raise AssertionError("the engine ran after the stage timed out")
 
         monkeypatch.setattr(sla_operations, "keep_supports_out_of_guide_holes", never_ends)
-        monkeypatch.setattr(sla_operations, "run_prusa_cli", engine_must_not_run)
+        monkeypatch.setattr(sla_operations, "run_engine_cli", engine_must_not_run)
         monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, "0.05")
 
         asyncio.run(jobs.run_support_generation(JOB, SLAConfig(supports_enable=True)))

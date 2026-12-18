@@ -80,7 +80,7 @@ def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
                 f.write(stderr)
         return returncode, stdout, stderr
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake)
 
 
 # ── Scenarios 1 & 2: neutral zero-support outcomes (full pipeline, stubbed CLI) ──

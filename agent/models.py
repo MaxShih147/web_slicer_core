@@ -177,7 +177,7 @@ class SLAConfig(BaseModel):
     # deserialization stage if it reached generate_config_ini. Reject it here.
     # TODO: "branching" opens the entry point, but its 19 branchingsupport_*
     # fields are not migrated in this change — the engine falls back to its
-    # own defaults for them (PrusaSlicer only overrides keys actually sent).
+    # own defaults for them (the engine only overrides keys actually sent).
     # Migrate them in bulk the same way as the 9 standard fields above, when
     # tunable "branching" mode is needed.
     support_tree_type: str = "default"

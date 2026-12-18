@@ -181,7 +181,7 @@ def _write_rle_sl1(path: Path, n: int, fork_print_time: float) -> Path:
     """Build a minimal RLE-mode .sl1 with n layer entries + fork printTime."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("config.ini", f"printTime = {fork_print_time}\nusedMaterial = 1.0\n")
-        zf.writestr("prusaslicer.ini", "display_pixels_x = 100\ndisplay_pixels_y = 100\n")
+        zf.writestr("engine.ini", "display_pixels_x = 100\ndisplay_pixels_y = 100\n")
         for i in range(n):
             zf.writestr(f"model{i:05d}.rle", b"\x00")
     return path
@@ -218,7 +218,7 @@ def _write_png_sl1(path: Path, n: int) -> Path:
     """Build a real PNG-layer .sl1 (production naming) that encode_prz can encode."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("config.ini", "printTime = 1544.0\nusedMaterial = 1.0\n")
-        zf.writestr("prusaslicer.ini", "display_pixels_x = 8\ndisplay_pixels_y = 4\n")
+        zf.writestr("engine.ini", "display_pixels_x = 8\ndisplay_pixels_y = 4\n")
         for i in range(n):
             gray = np.zeros((4, 8), dtype=np.uint8)
             gray[1, 2:5] = 255

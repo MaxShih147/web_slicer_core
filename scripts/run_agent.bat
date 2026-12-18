@@ -62,11 +62,9 @@ if !errorlevel! neq 0 (
 )
 
 :: Check if slicer-engine CLI exists
-:: Prefer SLICER_ENGINE_BIN (canonical); accept legacy PRUSA_SLICER_BIN for local transition
+:: Use SLICER_ENGINE_BIN when set
 if defined SLICER_ENGINE_BIN (
     set CLI_PATH=%SLICER_ENGINE_BIN%
-) else if defined PRUSA_SLICER_BIN (
-    set CLI_PATH=%PRUSA_SLICER_BIN%
 ) else if exist "%REPO_ROOT%\slicer-engine\bin\slicer-engine.exe" (
     set CLI_PATH=%REPO_ROOT%\slicer-engine\bin\slicer-engine.exe
 ) else (

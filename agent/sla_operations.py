@@ -1,5 +1,5 @@
 """
-SLA Operations API - Clean abstraction layer for PrusaSlicer operations.
+SLA Operations API - Clean abstraction layer for slicing engine operations.
 
 This module provides a simple, extensible API for various SLA operations:
 - Support generation
@@ -35,43 +35,6 @@ from .support_classifier import SupportClassification, classify_support_result
 
 logger = logging.getLogger(__name__)
 
-
-def notify_launcher_if_prusa_crashed(returncode: Optional[int]) -> None:
-    """Write Launcher sentinel when the slicing engine died by signal and crash test is armed.
-
-    Used by Bundle-Launcher hybrid flow: Prusa native crash → agent sentinel →
-    Launcher opens DiagnosticReports then process.crash() for the OS dialog.
-    """
-    if os.environ.get("BUNDLE_FORCE_PRUSA_STACK_OVERFLOW", "")[:1] != "1":
-        return
-    if returncode is None or returncode == 0:
-        return
-    # POSIX: negative == -signal; 128+signal is the shell-style encoding.
-    if not (returncode < 0 or returncode >= 128):
-        return
-    sentinel = os.environ.get("BUNDLE_PRUSA_CRASH_SENTINEL")
-    if not sentinel:
-        return
-    path = Path(sentinel)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "returncode": returncode,
-                    "pid": os.getpid(),
-                    "timestamp": time.time(),
-                }
-            ),
-            encoding="utf-8",
-        )
-        logger.warning(
-            "Wrote engine crash sentinel returncode=%s path=%s",
-            returncode,
-            path,
-        )
-    except OSError as exc:
-        logger.error("Failed to write engine crash sentinel: %s", exc)
 
 # Layer height used only for support-point detection (not for the final print).
 # Coarser slices cut the dominant "Slicing model" cost with negligible impact on
@@ -247,7 +210,7 @@ def write_support_points_input(
 
 # Locale forced to English (the C locale) whenever the engine CLI runs, so the
 # classifier's Step 1 validate() substring comparison stays reliable (design D5).
-# PrusaSlicer's validate() messages are wrapped in _u8L()/I18N::translate, which
+# The engine's validate() messages are wrapped in _u8L()/I18N::translate, which
 # falls back to the source English strings when the active locale has no matching
 # catalog; pinning C locale removes any chance a translated message slips past
 # the English substring match. The stdout markers are raw literals and unaffected,
@@ -351,7 +314,7 @@ FRONTEND_ONLY_CONFIG_FIELDS = frozenset({
 
 
 def generate_config_ini(config: SLAConfig, output_path: Path) -> None:
-    """Generate a PrusaSlicer INI config file from SLAConfig."""
+    """Generate the slicing engine INI config file from SLAConfig."""
     lines = ["# Generated SLA config"]
     for field_name, value in config.model_dump().items():
         if field_name in FRONTEND_ONLY_CONFIG_FIELDS:
@@ -392,14 +355,14 @@ async def _kill_and_reap(process) -> tuple[bytes, bytes]:
     return stdout or b"", stderr or b""
 
 
-async def run_prusa_cli(
+async def run_engine_cli(
     cmd: List[str],
     stderr_file: Optional[Path] = None,
     stdout_file: Optional[Path] = None,
     timeout_sec: Optional[float] = None,
 ) -> tuple[int, bytes, bytes]:
     """
-    Run PrusaSlicer CLI command.
+    Run a slicing engine CLI command.
 
     Both streams are captured in full and returned. Key result signals are
     split across the two streams (validate errors on stderr; "model out of
@@ -436,7 +399,6 @@ async def run_prusa_cli(
             if stderr_file:
                 with open(stderr_file, "wb") as f:
                     f.write(stderr)
-            # We killed it; it did not crash. No notify_launcher_if_prusa_crashed.
             raise EngineTimeoutError(timeout_sec)
         except asyncio.CancelledError:
             await _kill_and_reap(process)  # e.g. server shutdown: leave no engine behind
@@ -450,7 +412,6 @@ async def run_prusa_cli(
         with open(stderr_file, "wb") as f:
             f.write(stderr)
 
-    notify_launcher_if_prusa_crashed(process.returncode)
     return process.returncode, stdout, stderr
 
 
@@ -462,7 +423,7 @@ async def generate_supports(
     """
     Generate support mesh only (minimal slicing for support preview).
 
-    This runs PrusaSlicer to generate supports but skips layer extraction.
+    This runs the slicing engine to generate supports but skips layer extraction.
     Optimized for quick preview - uses the configured layer height but
     doesn't extract PNG layers.
 
@@ -575,14 +536,12 @@ async def generate_supports(
 
     cmd.append(str(input_file))
 
-    returncode, stdout, stderr = await run_prusa_cli(
+    returncode, stdout, stderr = await run_engine_cli(
         cmd, stderr_file, stdout_file, timeout_sec=time_limit(SUPPORT_GENERATION_TIMEOUT_SEC)
     )
 
     # Classify purely from the CLI text output — never the exit code. The fork's
-    # validate() failures exit 0 (design D1), so returncode is not trusted here;
-    # notify_launcher_if_prusa_crashed (inside run_prusa_cli) still watches it for
-    # genuine signal-death, decoupled from this classification.
+    # validate() failures exit 0 (design D1), so returncode is not trusted here.
     classification = classify_support_result(
         stdout=stdout,
         stderr=stderr,
@@ -763,7 +722,7 @@ async def export_support_points(
         str(input_file),
     ]
 
-    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file, stdout_file)
+    returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file, stdout_file)
 
     # Judged on the file, not the exit code: this fork exits 0 from several
     # failing paths (design D1), so a successful exit proves nothing. Error
@@ -840,7 +799,7 @@ async def slice_model(
 
     cmd.append(str(input_file))
 
-    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file)
+    returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file)
 
     if returncode != 0:
         error_msg = stderr.decode("utf-8", errors="replace")
@@ -890,7 +849,7 @@ async def generate_hollow(
     """
     Generate hollow interior mesh only.
 
-    This runs PrusaSlicer with --export-hollow-stl to generate just the
+    This runs the slicing engine with --export-hollow-stl to generate just the
     interior mesh for visualization. The frontend will combine this with
     the original mesh.
 
@@ -922,7 +881,7 @@ async def generate_hollow(
         str(input_file),
     ]
 
-    returncode, stdout, stderr = await run_prusa_cli(
+    returncode, stdout, stderr = await run_engine_cli(
         cmd, stderr_file, timeout_sec=time_limit(HOLLOW_GENERATION_TIMEOUT_SEC)
     )
 
@@ -1072,7 +1031,7 @@ def separate_stl_parts(
     """
     Separate a multi-part STL into upper and lower components.
 
-    PrusaSlicer's --cut places both parts at z=0, but they remain
+    The engine's --cut places both parts at z=0, but they remain
     as separate connected components. We identify upper vs lower
     by comparing the original Z extent of each component.
 
@@ -1086,7 +1045,7 @@ def separate_stl_parts(
         return None, None
 
     # Sort components by their max Z (higher = upper part)
-    # After PrusaSlicer cut, the "upper" part typically has a larger Z extent
+    # After the engine cut, the "upper" part typically has a larger Z extent
     components_with_z = []
     for comp in components:
         min_z, max_z = get_component_z_range(comp)
@@ -1119,9 +1078,9 @@ async def cut_with_plane(
     input_file: Optional[Path] = None,
 ) -> OperationResult:
     """
-    Cut mesh at specified Z height using PrusaSlicer's --cut option.
+    Cut mesh at specified Z height using the engine's --cut option.
 
-    This uses PrusaSlicer CLI to cut the model at the specified Z height,
+    This uses the slicing engine CLI to cut the model at the specified Z height,
     then separates the parts based on the keep_mode setting.
 
     Args:
@@ -1139,7 +1098,7 @@ async def cut_with_plane(
     output_dir = job_dir / "output"
     output_dir.mkdir(exist_ok=True)
 
-    # Temporary output file for PrusaSlicer (combined parts)
+    # Temporary output file for the engine (combined parts)
     combined_stl = output_dir / "model_cut_combined.stl"
 
     # Save config as JSON for reference
@@ -1151,7 +1110,7 @@ async def cut_with_plane(
         }, f, indent=2)
 
     # Build command for cut operation
-    # PrusaSlicer --cut <Z> outputs both upper and lower parts in one STL
+    # The engine --cut <Z> outputs both upper and lower parts in one STL
     cmd = [
         str(SLICER_ENGINE_CLI),
         f"--cut={cut_config.cut_height}",
@@ -1160,7 +1119,7 @@ async def cut_with_plane(
         str(input_file),
     ]
 
-    returncode, stdout, stderr = await run_prusa_cli(cmd, stderr_file)
+    returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file)
 
     if returncode != 0:
         error_msg = stderr.decode("utf-8", errors="replace")

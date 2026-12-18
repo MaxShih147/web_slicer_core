@@ -1,11 +1,11 @@
 """
-run_prusa_cli(timeout_sec=...) — fix-support-zero-param-engine-hang Phase 3
+run_engine_cli(timeout_sec=...) — fix-support-zero-param-engine-hang Phase 3
 (task 3.1), covering specs/support-generation-error-codes/spec.md at the
-run_prusa_cli level.
+run_engine_cli level.
 
 A support generation that never ends (the engine's clustering loop at a zero
 Max Connector Length) used to hold the serialized engine queue forever, since
-run_prusa_cli waited on communicate() with no limit. With a timeout the engine
+run_engine_cli waited on communicate() with no limit. With a timeout the engine
 is killed, reaped, its logs written with a note, and EngineTimeoutError raised.
 Without one, the behaviour must be exactly what it was.
 
@@ -25,7 +25,7 @@ import pytest
 from agent import jobs, sla_operations
 from agent.models import CutConfig, SLAConfig
 from agent.sla_operations import EngineTimeoutError
-from agent.tests.test_run_prusa_cli_streams import (
+from agent.tests.test_run_engine_cli_streams import (
     STDERR_BYTES,
     STDOUT_BYTES,
     _FakeProc,
@@ -89,7 +89,7 @@ def _patch_exec(monkeypatch, proc):
 
 def _run(cmd, stderr_file=None, stdout_file=None, **kwargs):
     return asyncio.run(
-        sla_operations.run_prusa_cli(cmd, stderr_file, stdout_file, **kwargs)
+        sla_operations.run_engine_cli(cmd, stderr_file, stdout_file, **kwargs)
     )
 
 
@@ -97,10 +97,7 @@ class TestTimeout:
     def test_timeout_kills_logs_and_raises(self, tmp_path, monkeypatch):
         """support-generation-error-codes: 引擎卡住超過 120 秒 / 逾時的 log 可供除錯 /
         不誤報為當機"""
-        sentinel = tmp_path / "crash" / "sentinel.json"
-        monkeypatch.setenv("BUNDLE_FORCE_PRUSA_STACK_OVERFLOW", "1")
-        monkeypatch.setenv("BUNDLE_PRUSA_CRASH_SENTINEL", str(sentinel))
-        # -9 is what a kill looks like on macOS: a crash to the sentinel check.
+        # -9 is what a kill looks like on macOS.
         proc = _HangingProc(killed_returncode=-9)
         _patch_exec(monkeypatch, proc)
         stdout_file = tmp_path / "stdout.log"
@@ -116,7 +113,6 @@ class TestTimeout:
         assert stderr.startswith(b"partial stderr")
         last_line = stderr.rstrip(b"\n").splitlines()[-1]
         assert b"killed after 0.1s" in last_line
-        assert not sentinel.exists()
 
     def test_process_gone_before_kill_is_not_an_error(self, tmp_path, monkeypatch):
         """support-generation-error-codes: 程序剛好在終止前自行結束"""
@@ -162,7 +158,7 @@ class TestCancelled:
 
         async def main():
             task = asyncio.create_task(
-                sla_operations.run_prusa_cli(["engine"], timeout_sec=60)
+                sla_operations.run_engine_cli(["engine"], timeout_sec=60)
             )
             await asyncio.sleep(0.05)
             task.cancel()
@@ -239,7 +235,7 @@ class TestRealSubprocess:
 
 
 class _StopAtCli(Exception):
-    """Raised by the run_prusa_cli stand-in once the call has been recorded."""
+    """Raised by the run_engine_cli stand-in once the call has been recorded."""
 
 
 _NOT_PASSED = object()
@@ -249,7 +245,7 @@ class TestOtherCliRunsHaveNoTimeout:
     """support-generation-error-codes: 其他 CLI 流程不加逾時 (task 4.2)
 
     The engine runs that never enter the engine queue from the UI (cut, export
-    support points, slice_model) must reach run_prusa_cli without a time limit.
+    support points, slice_model) must reach run_engine_cli without a time limit.
     Support and hollow generation do get one, and run_slicing has its own
     no-progress limit: see test_job_time_limits.py. The stand-in records what it was handed and stops the operation
     there; nothing after the engine call matters to this check.
@@ -259,11 +255,11 @@ class TestOtherCliRunsHaveNoTimeout:
     def recorded(self, tmp_path, monkeypatch):
         calls = []
 
-        async def recording_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, **kwargs):
+        async def recording_run_engine_cli(cmd, stderr_file=None, stdout_file=None, **kwargs):
             calls.append(kwargs.get("timeout_sec", _NOT_PASSED))
             raise _StopAtCli
 
-        monkeypatch.setattr(sla_operations, "run_prusa_cli", recording_run_prusa_cli)
+        monkeypatch.setattr(sla_operations, "run_engine_cli", recording_run_engine_cli)
         (tmp_path / "input").mkdir()
         (tmp_path / "output").mkdir()
         return calls

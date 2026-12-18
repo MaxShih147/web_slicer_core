@@ -2,7 +2,7 @@
 Support-generation result classifier — the five-step decision tree.
 
 This is a pure function: given the raw ``stdout`` / ``stderr`` of the
-support-only PrusaSlicer CLI run (plus whether the support STL landed on
+support-only slicing engine CLI run (plus whether the support STL landed on
 disk), it returns a structured classification. It deliberately does NOT look
 at the process exit code — the fork's ``validate()`` failures return exit 0
 (``return 1`` in a ``bool`` function), so the exit code is not a reliable
@@ -42,7 +42,7 @@ FALLBACK_CODE = "SUPPORT_GENERATION_FAILED"
 # Printed verbatim to stderr by ProcessActions.cpp before print->apply(), so the
 # run aborts before validate() and before any positive stdout marker can appear.
 # The literal is a contract with the fork; it is defined once in
-# src/libslic3r/SLA/SupportPointIO.hpp as support_points_model_mismatch_marker
+# the engine source as support_points_model_mismatch_marker
 # and is pinned by test_support_string_contract.py.
 #
 # Checked FIRST, ahead of the fail-closed fallback, so "the model changed" is
@@ -56,7 +56,7 @@ MODEL_MISMATCH_MARKER = (
 MODEL_MISMATCH_CODE = "SUPPORT_POINTS_MODEL_MISMATCH"
 
 # ─── Step 1: known SLAPrint::validate() messages → specific support code ───────
-# Distinctive English substrings taken from src/libslic3r/SLAPrint.cpp::validate().
+# Distinctive English substrings of the engine's SLA print validate() messages.
 # The messages are mutually exclusive; list order only fixes determinism.
 #
 # merge-engine-result-classifiers: classify_support_result() no longer reads

@@ -15,7 +15,7 @@ of them is a rule that is invisible at runtime until it is broken:
   - --import-support-points reaches the CLI on both the support-generation and
     the slicing path.
 
-The real slicer binary is never launched: run_prusa_cli is stubbed and the
+The real slicer binary is never launched: run_engine_cli is stubbed and the
 command it was handed is captured for inspection. Async is driven with
 asyncio.run, matching the other tests here (no pytest-asyncio dependency).
 """
@@ -51,7 +51,7 @@ def job_dir(tmp_path):
 
 
 class CapturedCLI:
-    """Records the command run_prusa_cli was handed, and optionally creates the
+    """Records the command run_engine_cli was handed, and optionally creates the
     file the engine would have written."""
 
     def __init__(self):
@@ -66,7 +66,7 @@ class CapturedCLI:
 def _stub_cli(monkeypatch, *, creates=None, stdout=b"", stderr=b"", returncode=0):
     captured = CapturedCLI()
 
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+    async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         captured.commands.append(list(cmd))
         if creates is not None:
             creates.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +79,7 @@ def _stub_cli(monkeypatch, *, creates=None, stdout=b"", stderr=b"", returncode=0
                 f.write(stderr)
         return returncode, stdout, stderr
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
     return captured
 
 
@@ -406,7 +406,7 @@ class TestStatusFlagsSurviveAnExport:
                 out.write_text(json.dumps(SAMPLE_EXPORT))
             return 0, b"", b"nope"
 
-        monkeypatch.setattr(sla_operations, "run_prusa_cli", fake)
+        monkeypatch.setattr(sla_operations, "run_engine_cli", fake)
 
     def test_has_support_mesh_is_carried_across(self, job, monkeypatch):
         from agent.models import JobStatus

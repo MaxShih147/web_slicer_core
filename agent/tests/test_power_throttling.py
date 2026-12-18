@@ -145,9 +145,9 @@ class TestDisableForChild:
 
 
 class TestEngineSpawnWiring:
-    """Every slicer-engine spawn opts its child out (spec: run_prusa_cli)."""
+    """Every slicer-engine spawn opts its child out (spec: run_engine_cli)."""
 
-    def test_run_prusa_cli_opts_out_the_spawned_engine_once(self, monkeypatch):
+    def test_run_engine_cli_opts_out_the_spawned_engine_once(self, monkeypatch):
         class Proc:
             pid = 4242
             returncode = 0
@@ -159,7 +159,7 @@ class TestEngineSpawnWiring:
             return Proc()
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-        asyncio.run(sla_operations.run_prusa_cli(["engine", "--help"]))
+        asyncio.run(sla_operations.run_engine_cli(["engine", "--help"]))
         assert pt._test_calls == [(4242, "slicer-engine (pid 4242)")]
 
     def test_every_create_subprocess_exec_in_the_agent_is_followed_by_the_opt_out(self):

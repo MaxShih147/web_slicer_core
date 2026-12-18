@@ -22,11 +22,9 @@ echo "Installing dependencies..."
 pip install -q -r requirements.txt
 
 # Check if slicer-engine CLI exists
-# Prefer SLICER_ENGINE_BIN (canonical); accept legacy PRUSA_SLICER_BIN for local transition
+# Use SLICER_ENGINE_BIN when set
 if [ -n "${SLICER_ENGINE_BIN:-}" ]; then
   CLI_PATH="$SLICER_ENGINE_BIN"
-elif [ -n "${PRUSA_SLICER_BIN:-}" ]; then
-  CLI_PATH="$PRUSA_SLICER_BIN"
 elif [ -f "$REPO_ROOT/slicer-engine/bin/slicer-engine" ]; then
   CLI_PATH="$REPO_ROOT/slicer-engine/bin/slicer-engine"
 else

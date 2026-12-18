@@ -27,7 +27,6 @@ from .sla_operations import (
     SLICE_STALL_TIMEOUT_SEC,
     time_limit,
     generate_config_ini,
-    notify_launcher_if_prusa_crashed,
     support_points_input_path,
     support_points_output_path,
     _english_locale_env,
@@ -82,8 +81,8 @@ STAGE_FINALIZING = "STAGE_FINALIZING"
 STAGE_ARCHIVED = "STAGE_ARCHIVED"
 
 # 引擎標籤 → 識別碼。來源逐字取自 fork：
-#   src/libslic3r/SLAPrintSteps.cpp 的 OBJ_STEP_LABELS（8）與 PRINT_STEP_LABELS（2）
-#   src/libslic3r/SLAPrint.cpp 的收尾訊息（1）
+#   引擎 SLA 列印流程的物件階段標籤（8）與列印階段標籤（2）
+#   引擎 SLA 列印的收尾訊息（1）
 # 這 11 條字串由 test_slice_progress_string_contract.py 對原始碼鎖定。
 ENGINE_STAGE_LABEL_MAP: dict[str, str] = {
     "Assembling model from parts": STAGE_ASSEMBLING,
@@ -530,7 +529,7 @@ def _profile_stage_hook(job_id: str) -> Optional[Callable[[str, float], None]]:
 
 @serialized_engine_job
 async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
-    """Run PrusaSlicer in the background."""
+    """Run the slicing engine in the background."""
     job_dir = get_job_dir(job_id)
     input_file = job_dir / "input" / "model.stl"
     output_file = job_dir / "output" / "model.sl1"
@@ -586,7 +585,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
     )
 
     try:
-        # Run PrusaSlicer CLI
+        # Run the slicing engine CLI
         cmd = [
             str(SLICER_ENGINE_CLI),
             "--export-sla",
@@ -673,7 +672,6 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                     await asyncio.wait_for(drain, _KILLED_ENGINE_DRAIN_SEC)
                 except Exception:
                     logger.error("Killed slicing engine pid=%s did not close its pipes", process.pid)
-                # We killed it; it did not crash. No notify_launcher_if_prusa_crashed.
                 write_job_status(
                     job_id,
                     JobStatus.FAILED,
@@ -706,8 +704,6 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         # Save stderr for debugging
         with open(stderr_file, "wb") as f:
             f.write(stderr)
-
-        notify_launcher_if_prusa_crashed(process.returncode)
 
         failure = classify_slice_result(
             exit_code=process.returncode,
@@ -778,8 +774,8 @@ async def export_project_3mf(job_id: str, input_file: Path, output_dir: Path):
     """
     Experimental: Export 3MF project file to inspect support preservation.
 
-    This runs a separate PrusaSlicer CLI invocation with --export-3mf.
-    The 3MF file can be opened in PrusaSlicer GUI to check if supports
+    This runs a separate slicing engine CLI invocation with --export-3mf.
+    The 3MF file can be opened in a slicer GUI to check if supports
     are preserved or need to be reconstructed.
     """
     output_3mf = output_dir / "project_with_support.3mf"

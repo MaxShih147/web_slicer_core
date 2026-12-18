@@ -1,9 +1,9 @@
 """
-Tests for dual-stream capture in run_prusa_cli — Task 2
+Tests for dual-stream capture in run_engine_cli — Task 2
 (add-support-generation-error-codes).
 
 Covers:
-  - 2.1: run_prusa_cli persists stdout to stdout_file (in addition to stderr)
+  - 2.1: run_engine_cli persists stdout to stdout_file (in addition to stderr)
   - 2.2: caller receives the full raw stdout in the return tuple (never lost)
   - 2.3: with a fake/stub subprocess, BOTH stdout and stderr are captured in
          full and written to their respective log files.
@@ -54,7 +54,7 @@ class TestRunPrusaCliDualStream:
         stderr_file = tmp_path / "stderr.log"
 
         rc, stdout, stderr = asyncio.run(
-            sla_operations.run_prusa_cli(
+            sla_operations.run_engine_cli(
                 ["engine", "--export-support-stl"],
                 stderr_file,
                 stdout_file,
@@ -71,7 +71,7 @@ class TestRunPrusaCliDualStream:
         _patch_subprocess(monkeypatch, STDOUT_BYTES, STDERR_BYTES, 0)
 
         rc, stdout, stderr = asyncio.run(
-            sla_operations.run_prusa_cli(
+            sla_operations.run_engine_cli(
                 ["engine", "--export-support-stl"],
                 tmp_path / "stderr.log",
                 tmp_path / "stdout.log",
@@ -90,7 +90,7 @@ class TestRunPrusaCliDualStream:
         stderr_file = tmp_path / "stderr.log"
 
         rc, stdout, stderr = asyncio.run(
-            sla_operations.run_prusa_cli(
+            sla_operations.run_engine_cli(
                 ["engine", "--export-support-stl"],
                 stderr_file,
             )
@@ -105,7 +105,7 @@ class TestRunPrusaCliDualStream:
         _patch_subprocess(monkeypatch, STDOUT_BYTES, STDERR_BYTES, 0)
 
         rc, stdout, stderr = asyncio.run(
-            sla_operations.run_prusa_cli(["engine", "--export-support-stl"])
+            sla_operations.run_engine_cli(["engine", "--export-support-stl"])
         )
 
         assert (rc, stdout, stderr) == (0, STDOUT_BYTES, STDERR_BYTES)

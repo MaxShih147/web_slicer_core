@@ -85,7 +85,6 @@ class TestEndpoint:
 
 class TestRunsStoreWhatTheEngineReported:
     def test_run_slicing(self, job, monkeypatch):
-        monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
         proc = _FakeProc(PAD_STDOUT, PAD_STDERR, 1)
 
         async def fake_exec(*args, **kwargs):
@@ -102,10 +101,10 @@ class TestRunsStoreWhatTheEngineReported:
         assert data["error_values"] == PAD_VALUES
 
     def test_run_support_generation(self, job, monkeypatch):
-        async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+        async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
             return 1, PAD_STDOUT, PAD_STDERR
 
-        monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+        monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
         asyncio.run(jobs.run_support_generation(job))
 

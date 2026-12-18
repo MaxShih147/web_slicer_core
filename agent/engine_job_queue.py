@@ -1,4 +1,4 @@
-"""Process-wide FIFO for Prusa / engine jobs.
+"""Process-wide FIFO for slicing engine jobs.
 
 At most one engine job runs at a time. Later jobs stay ``pending`` until they
 acquire the lock and the wrapped function writes ``processing``.

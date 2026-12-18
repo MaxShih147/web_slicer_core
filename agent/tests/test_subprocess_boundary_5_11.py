@@ -28,7 +28,7 @@ def test_engine_runs_as_separate_process():
 
     Driven synchronously via asyncio.run() so the test does not depend on
     pytest-asyncio (which is not installed in this environment), matching
-    test_run_prusa_cli_streams.py.
+    test_run_engine_cli_streams.py.
     """
     cli = _engine_cli()
     agent_pid = os.getpid()

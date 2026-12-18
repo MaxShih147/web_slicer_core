@@ -124,7 +124,7 @@ def test_timed_out_support_generation_frees_the_queue(tmp_path, monkeypatch):
 
     Job A's engine never finishes on its own and is killed at the (shortened)
     limit; job B, queued behind it, then runs to its own result. Real
-    run_support_generation and run_prusa_cli; only the process is faked.
+    run_support_generation and run_engine_cli; only the process is faked.
     """
     monkeypatch.setattr("agent.jobs.JOBS_DIR", tmp_path)
     monkeypatch.setattr(sla_operations, "SUPPORT_GENERATION_TIMEOUT_SEC", 0.2)

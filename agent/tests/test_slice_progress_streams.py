@@ -16,7 +16,7 @@ field:
 Real ``asyncio.StreamReader`` instances are used rather than hand-rolled fakes
 so the limit semantics under test are the genuine ones. Driven synchronously
 via ``asyncio.run()`` (pytest-asyncio is not installed), matching
-``test_run_prusa_cli_streams.py``.
+``test_run_engine_cli_streams.py``.
 """
 
 import asyncio
@@ -266,16 +266,11 @@ class _FakeProc:
 
 @pytest.fixture
 def slicing_env(tmp_path, monkeypatch):
-    """A job dir plus a stubbed engine subprocess and crash notifier."""
+    """A job dir plus a stubbed engine subprocess."""
     monkeypatch.setattr(jobs, "JOBS_DIR", tmp_path)
     job_dir = tmp_path / JOB
     (job_dir / "input").mkdir(parents=True)
     (job_dir / "output").mkdir()
-
-    notified = []
-    monkeypatch.setattr(
-        jobs, "notify_launcher_if_prusa_crashed", lambda rc: notified.append(rc)
-    )
 
     def install(stdout: bytes, stderr: bytes, returncode: int) -> _FakeProc:
         proc = _FakeProc(stdout, stderr, returncode)
@@ -292,7 +287,6 @@ def slicing_env(tmp_path, monkeypatch):
     return {
         "job_dir": job_dir,
         "install": install,
-        "notified": notified,
         "monkeypatch": monkeypatch,
     }
 
@@ -303,7 +297,7 @@ def _read_status(job_dir):
     return json.loads((job_dir / "status.json").read_text())
 
 
-def test_nonzero_exit_marks_job_failed_and_notifies(slicing_env):
+def test_nonzero_exit_marks_job_failed(slicing_env):
     job_dir = slicing_env["job_dir"]
     slicing_env["install"](b"  5% => Slicing model\n", b"engine exploded", 9)
 
@@ -313,7 +307,6 @@ def test_nonzero_exit_marks_job_failed_and_notifies(slicing_env):
     assert status["status"] == JobStatus.FAILED.value
     assert "Exit code 9" in status["error"]
     assert "engine exploded" in status["error"]
-    assert slicing_env["notified"] == [9]
 
 
 def test_stderr_is_persisted_in_full(slicing_env):
@@ -425,8 +418,8 @@ def test_progress_cleared_when_an_exception_escapes(slicing_env):
     slicing_env["install"](b" 29% => Slicing model\n", b"", 0)
     slicing_env["monkeypatch"].setattr(
         jobs,
-        "notify_launcher_if_prusa_crashed",
-        lambda rc: (_ for _ in ()).throw(RuntimeError("notifier blew up")),
+        "classify_slice_result",
+        lambda **kw: (_ for _ in ()).throw(RuntimeError("classifier blew up")),
     )
 
     asyncio.run(run_slicing(JOB))

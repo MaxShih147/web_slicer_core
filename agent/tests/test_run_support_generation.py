@@ -15,7 +15,7 @@ returncode/exists() judgement was fully replaced by the classifier:
   - success marker, no STL    → FAILED + SUPPORT_GENERATION_FAILED (fail-closed)
 
 Isolated by monkeypatching agent.jobs.JOBS_DIR to a tmp directory and stubbing
-agent.sla_operations.run_prusa_cli — the real slicer binary is never invoked.
+agent.sla_operations.run_engine_cli — the real slicer binary is never invoked.
 Async is driven synchronously via asyncio.run (no pytest-asyncio dependency).
 """
 
@@ -26,7 +26,7 @@ import pytest
 from agent import jobs
 from agent import sla_operations
 from agent.models import JobStatus
-from agent.tests.test_run_prusa_cli_streams import _FakeProc
+from agent.tests.test_run_engine_cli_streams import _FakeProc
 
 
 @pytest.fixture
@@ -40,10 +40,10 @@ def job(tmp_path, monkeypatch):
 
 
 def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
-    """Replace run_prusa_cli with a fake that writes the given bytes to the log
+    """Replace run_engine_cli with a fake that writes the given bytes to the log
     files (as the real one does) and returns them, without launching a process."""
 
-    async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+    async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
         if stdout_file:
             with open(stdout_file, "wb") as f:
                 f.write(stdout)
@@ -52,7 +52,7 @@ def _stub_cli(monkeypatch, *, stdout=b"", stderr=b"", returncode=0):
                 f.write(stderr)
         return returncode, stdout, stderr
 
-    monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+    monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
 
 def _support_stl(job_id):
@@ -171,11 +171,11 @@ class TestEngineTimeout:
         """引擎卡住超過 300 秒（job 層）：回報專用的 JOB_TIMEOUT"""
         seen = {}
 
-        async def fake_run_prusa_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
+        async def fake_run_engine_cli(cmd, stderr_file=None, stdout_file=None, timeout_sec=None):
             seen["timeout_sec"] = timeout_sec
             raise sla_operations.EngineTimeoutError(timeout_sec)
 
-        monkeypatch.setattr(sla_operations, "run_prusa_cli", fake_run_prusa_cli)
+        monkeypatch.setattr(sla_operations, "run_engine_cli", fake_run_engine_cli)
 
         data = _run(job)
 
@@ -191,7 +191,7 @@ class TestEngineTimeout:
 class TestWithinLimitUnchanged:
     """support-generation-error-codes: 時限內完成不受影響 (task 4.3)
 
-    The same engine output is run through the real run_prusa_cli twice: once
+    The same engine output is run through the real run_engine_cli twice: once
     with the limit, once on the old unbounded path (limit None, which takes the
     plain communicate() it always did). status.json - and with it the
     classification - and both logs must come out byte-for-byte the same.

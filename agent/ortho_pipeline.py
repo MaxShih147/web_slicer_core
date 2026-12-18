@@ -2,7 +2,7 @@
 Consolidated server-side ortho processing pipeline.
 
 Runs the full orthodontic auto-processing pipeline in a single server-side job:
-  1. Generate hollow (PrusaSlicer CLI)
+  1. Generate hollow (slicing engine CLI)
   2. Extend bottom vertices
   3. Align hollow to input model
   4. Generate hex grid (raycast against aligned hollow)
@@ -731,7 +731,7 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
 
 
 def _cleanup_hollow_intermediates(job_dir: Path, output_dir: Path, job_id: str) -> None:
-    """Remove PrusaSlicer hollow intermediate files produced during ortho pipeline."""
+    """Remove the engine's hollow intermediate files produced during ortho pipeline."""
     for p in [
         output_dir / "model_hollow.stl",
         job_dir / "stderr_hollow.log",
@@ -980,7 +980,7 @@ async def run_ortho_pipeline(
 
     Args:
         job_id: Job ID (directory must exist with input/model.stl)
-        hollowing_*: PrusaSlicer hollow parameters
+        hollowing_*: engine hollow parameters
         bottom_z_threshold: Z threshold for bottom vertex selection (mm)
         extension_distance: Distance to extend bottom vertices (mm)
         hex_*: Hex grid parameters
@@ -1380,7 +1380,7 @@ async def run_ortho_pipeline(
         ortho_result_path = output_dir / "ortho_result.stl"
         result_mesh.export(str(ortho_result_path))
 
-        # ===== Cleanup PrusaSlicer intermediate outputs =====
+        # ===== Cleanup engine intermediate outputs =====
         _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
 
         # ===== Done =====

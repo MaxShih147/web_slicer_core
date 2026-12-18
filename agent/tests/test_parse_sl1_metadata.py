@@ -26,7 +26,7 @@ def _write_sl1(path: Path, layer_names: list[str], *, with_thumbnail: bool = Fal
     """Build a minimal .sl1 zip with config.ini + given layer entries."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("config.ini", _CONFIG_INI)
-        zf.writestr("prusaslicer.ini", "display_pixels_x = 100\ndisplay_pixels_y = 100\n")
+        zf.writestr("engine.ini", "display_pixels_x = 100\ndisplay_pixels_y = 100\n")
         for name in layer_names:
             zf.writestr(name, b"\x00")  # payload irrelevant for metadata parsing
         if with_thumbnail:

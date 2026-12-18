@@ -54,7 +54,7 @@ def _write_sl1(path, layers, *, mode: str, ini: bool = True):
         zf.writestr("config.ini", "printTime = 100\n")
         if ini:
             zf.writestr(
-                "prusaslicer.ini",
+                "engine.ini",
                 f"display_pixels_x = {w}\ndisplay_pixels_y = {h}\n",
             )
         for i, gray in enumerate(layers):

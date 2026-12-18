@@ -22,7 +22,7 @@ Source file mapping:
     - ProcessActions.cpp  — _OUT_OF_BOUNDS_MARKER (stdout, F-17)
     - LoadPrintData.cpp   — _EMPTY_MODEL_MARKER   (stderr, F-06)
 
-Note: this test does NOT check locale pinning. Unlike run_prusa_cli() (which
+Note: this test does NOT check locale pinning. Unlike run_engine_cli() (which
 calls _english_locale_env()), run_slicing() in jobs.py does not pin locale;
 the locale dependency is documented as a deployment requirement (design D5).
 """

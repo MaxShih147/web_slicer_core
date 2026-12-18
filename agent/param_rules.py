@@ -11,8 +11,8 @@ CLI round trip. The other 2 validate() rules need model geometry (model out
 of bounds, a pad mesh that fails to build) and cannot be predicted here.
 
 Every formula and constant is taken directly from the fork source — see
-test_param_rules_contract.py, which pins each one against
-third_party/prusaslicer_fork. Do not "improve" or approximate a formula here
+test_param_rules_contract.py, which pins each one against the
+engine source. Do not "improve" or approximate a formula here
 without re-deriving it from the C++.
 
 Two more checks have no engine validate() counterpart at all, because the
@@ -48,7 +48,7 @@ _MIN_BRIM_SIZE_MM = 0.1
 
 # Engine constant: SLA/SupportTree.hpp's safety_distance_mm, used by
 # make_support_cfg() (SLAPrint.cpp) whenever support_base_safety_distance is
-# below EPSILON (libslic3r.h, 1e-4).
+# below EPSILON (1e-4).
 _ENGINE_SAFETY_DISTANCE_EPSILON = 1e-4
 _ENGINE_DEFAULT_SAFETY_DISTANCE_MM = 0.5
 

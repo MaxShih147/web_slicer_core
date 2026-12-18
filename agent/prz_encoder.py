@@ -60,7 +60,7 @@ RLE_GRAY = 0x40
 
 # 層檔命名嚴格比對（design D2）：model#####.rle / model#####.png。
 # 只認頂層、5 位零填充序號的層檔，藉此排除子目錄縮圖（thumbnail/thumbnailNNNxNNN.png）
-# 與任何非層檔（config.ini / prusaslicer.ini / config.json）污染層數統計。
+# 與任何非層檔（config.ini / engine.ini / config.json）污染層數統計。
 # 注意：前綴 "model" 綁定固定輸出檔名 output/model.sl1（其 stem 即層檔前綴，見
 # fork Format/SL1.cpp export_print 的 project 命名）；若日後改輸出檔名，須同步更新此正則。
 _LAYER_NAME_RE = re.compile(r"^model\d{5}\.(rle|png)$")

@@ -42,7 +42,7 @@ def _write_sl1(path, *, include_ini=True, ini_body=None, layer_gray=None):
             body = ini_body if ini_body is not None else (
                 f"display_pixels_x = {_W}\ndisplay_pixels_y = {_H}\n"
             )
-            zf.writestr("prusaslicer.ini", body)
+            zf.writestr("engine.ini", body)
         zf.writestr("model00000.rle", _rle_bytes(gray))
     return path
 
@@ -74,14 +74,23 @@ def test_display_resolution_parsed(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 失敗：缺 prusaslicer.ini / display_pixels 解析失敗 → None
+# 失敗：缺 engine.ini / display_pixels 解析失敗 → None
 # ---------------------------------------------------------------------------
 
-def test_missing_prusaslicer_ini_returns_none(tmp_path):
+def test_missing_engine_ini_returns_none(tmp_path):
     sl1 = _write_sl1(tmp_path / "model.sl1", include_ini=False)
     with zipfile.ZipFile(sl1) as zf:
         assert sl1_display_resolution(zf) is None
         assert rle_layer_to_png(zf, "model00000.rle") is None
+
+
+def test_only_engine_ini_is_read(tmp_path):
+    # 解析度只從 engine.ini 讀：其他檔名的設定檔（例如舊引擎的）即使內容正確也不採用。
+    sl1 = _write_sl1(tmp_path / "model.sl1", include_ini=False)
+    with zipfile.ZipFile(sl1, "a") as zf:
+        zf.writestr("other.ini", f"display_pixels_x = {_W}\ndisplay_pixels_y = {_H}\n")
+    with zipfile.ZipFile(sl1) as zf:
+        assert sl1_display_resolution(zf) is None
 
 
 def test_invalid_display_pixels_returns_none(tmp_path):
@@ -94,7 +103,7 @@ def test_invalid_display_pixels_returns_none(tmp_path):
 
 
 def test_missing_display_pixels_keys_returns_none(tmp_path):
-    # prusaslicer.ini 存在但無 display_pixels_* → None
+    # engine.ini 存在但無 display_pixels_* → None
     sl1 = _write_sl1(tmp_path / "model.sl1", ini_body="layer_height = 0.05\n")
     with zipfile.ZipFile(sl1) as zf:
         assert sl1_display_resolution(zf) is None
