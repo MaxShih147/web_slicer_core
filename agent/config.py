@@ -35,6 +35,19 @@ SLICER_ENGINE_CLI = Path(_env_cli) if _env_cli else _default_engine_cli()
 # Backward-compatible alias for existing call sites.
 PRUSA_SLICER_CLI = SLICER_ENGINE_CLI
 
+# Hollow interior engine (--export-hollow-stl only). Unset: the slicer engine
+# above. Set HOLLOW_ENGINE_BIN to the kuroshio binary to run hollowing on the
+# clean-room engine while every other operation stays on SLICER_ENGINE_BIN.
+_env_hollow = (os.getenv("HOLLOW_ENGINE_BIN") or "").strip()
+HOLLOW_ENGINE_CLI = Path(_env_hollow) if _env_hollow else SLICER_ENGINE_CLI
+
+# SLA slicing engine for /execute (run_slicing, --export-sla). Unset: the slicer
+# engine above. Set SLA_ENGINE_BIN to the kuroshio binary to slice on the
+# clean-room engine. Slices that ask the engine to generate supports itself
+# (supports_enable) always stay on SLICER_ENGINE_BIN.
+_env_sla = (os.getenv("SLA_ENGINE_BIN") or "").strip()
+SLA_ENGINE_CLI = Path(_env_sla) if _env_sla else SLICER_ENGINE_CLI
+
 # Server config
 HOST = "127.0.0.1"
 PORT = 5179
