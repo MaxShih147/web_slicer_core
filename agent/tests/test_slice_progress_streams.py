@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-from agent import jobs
+from agent import jobs, sla_operations
 from agent.jobs import (
     STAGE_ARCHIVED,
     STAGE_FINALIZING,
@@ -274,7 +274,7 @@ def slicing_env(tmp_path, monkeypatch):
 
     notified = []
     monkeypatch.setattr(
-        jobs, "notify_launcher_if_prusa_crashed", lambda rc: notified.append(rc)
+        sla_operations, "notify_launcher_if_prusa_crashed", lambda rc: notified.append(rc)
     )
 
     def install(stdout: bytes, stderr: bytes, returncode: int) -> _FakeProc:
@@ -424,7 +424,7 @@ def test_missing_output_file_is_still_a_failure(slicing_env):
 def test_progress_cleared_when_an_exception_escapes(slicing_env):
     slicing_env["install"](b" 29% => Slicing model\n", b"", 0)
     slicing_env["monkeypatch"].setattr(
-        jobs,
+        sla_operations,
         "notify_launcher_if_prusa_crashed",
         lambda rc: (_ for _ in ()).throw(RuntimeError("notifier blew up")),
     )

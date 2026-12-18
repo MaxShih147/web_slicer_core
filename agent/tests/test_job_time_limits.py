@@ -157,7 +157,7 @@ def _run_slicing_with(monkeypatch, engine, limit):
         return engine
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
+    monkeypatch.setattr(sla_operations, "notify_launcher_if_prusa_crashed", lambda rc: None)
     monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, str(limit))
     asyncio.run(asyncio.wait_for(jobs.run_slicing(JOB), timeout=5))
 

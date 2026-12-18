@@ -85,7 +85,7 @@ class TestEndpoint:
 
 class TestRunsStoreWhatTheEngineReported:
     def test_run_slicing(self, job, monkeypatch):
-        monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
+        monkeypatch.setattr(sla_operations, "notify_launcher_if_prusa_crashed", lambda rc: None)
         proc = _FakeProc(PAD_STDOUT, PAD_STDERR, 1)
 
         async def fake_exec(*args, **kwargs):

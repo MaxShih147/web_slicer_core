@@ -137,7 +137,7 @@ def captured_argv(tmp_path, monkeypatch):
     job_dir = tmp_path / JOB
     (job_dir / "input").mkdir(parents=True)
     (job_dir / "output").mkdir()
-    monkeypatch.setattr(jobs, "notify_launcher_if_prusa_crashed", lambda rc: None)
+    monkeypatch.setattr(sla_operations, "notify_launcher_if_prusa_crashed", lambda rc: None)
 
     argv = []
 

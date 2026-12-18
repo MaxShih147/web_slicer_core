@@ -1142,6 +1142,10 @@ def main():
         port=PORT,
         ssl_certfile=str(TLS_CERT_PATH),
         ssl_keyfile=str(TLS_KEY_PATH),
+        # A stop request does not wait for a running job: after this many
+        # seconds its task is cancelled, which kills the engine it started.
+        # The Launcher passes the same value on its own command line.
+        timeout_graceful_shutdown=3,
     )
 
 

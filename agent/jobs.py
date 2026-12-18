@@ -27,10 +27,11 @@ from .sla_operations import (
     SLICE_STALL_TIMEOUT_SEC,
     time_limit,
     generate_config_ini,
-    notify_launcher_if_prusa_crashed,
+    run_prusa_cli,
     support_points_input_path,
     support_points_output_path,
-    _english_locale_env,
+    _drain_stderr,  # noqa: F401  (tests read both names from here)
+    _STDERR_CHUNK_SIZE,  # noqa: F401
 )
 from .slicing_classifier import classify_slice_result
 
@@ -390,17 +391,8 @@ def resolve_estimated_print_time(
 
 
 # --- 子進程串流讀取 -------------------------------------------------------
-# 改為串流讀取後，**兩個串流必須並行 drain**（design D2）。只讀 stdout 會死鎖：
-# 引擎持續往 stderr 寫 log，管線緩衝區填滿後子進程的 write 阻塞，於是它不再產出
-# stdout，而父進程正等著 stdout 的下一行——雙方互鎖，切片永久停住且無錯誤可查。
-
-# stderr 分塊讀取的塊大小。用 read(n) 而非 readline()：StreamReader 對單行長度
-# 有上限（預設 64 KiB），引擎的 log 可能出現超長行，逐行讀會拋 LimitOverrunError
-# 而讓本來會成功的切片失敗。stderr 只需整包落地為 log，本來就不需要行語意。
-_STDERR_CHUNK_SIZE = 65536
-
-# How long to wait for a killed slicing engine to close its pipes.
-_KILLED_ENGINE_DRAIN_SEC = 10
+# 啟動、兩個串流並行 drain、逾時與取消時結束引擎，都在
+# sla_operations.run_prusa_cli；這裡只有切片自己的 stdout 進度解析。
 
 
 async def _drain_stdout_progress(
@@ -478,25 +470,6 @@ async def _drain_stdout_progress(
 
     return finalizing_at, b"".join(captured)
 
-
-async def _drain_stderr(stream) -> bytes:
-    """分塊讀完 stderr 並回傳原始 bytes。
-
-    刻意不使用 ``readline()`` / ``async for``——見 :data:`_STDERR_CHUNK_SIZE`。
-    """
-    chunks: list[bytes] = []
-    while True:
-        chunk = await stream.read(_STDERR_CHUNK_SIZE)
-        if not chunk:
-            break
-        chunks.append(chunk)
-
-    return b"".join(chunks)
-
-
-# --- 切片管線量測旁路（add-slice-pipeline-profiling） -------------------------
-# 只量測、不改行為：旗標關閉時不傳 on_stage，profiling 各函式本身也是空操作；
-# 旗標開啟時任何量測失敗都只記 debug log，絕不影響切片結果。
 
 # 階段切換時額外打的邊界點；只取第一次出現，與 finalizing_at 的取法一致。
 _PROFILE_STAGE_MARKS = {
@@ -638,58 +611,45 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         # (download) round-trip. PRZ output is byte-identical (verified). The
         # layers.zip endpoint converts back to PNG on demand for the rare
         # PNG-expecting fallback.
-        slice_env = {**_english_locale_env(), "SLA_LAYER_RLE": "1"}
-
         _profile(profiling.mark, job_id, "engine-spawn")
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=slice_env,
-        )
-        # agent-large-model-perf D1: keep Windows EcoQoS from throttling the engine.
-        disable_for_child(process)
+        finalizing: list[Optional[float]] = []
 
-        # 兩個串流並行 drain（design D2）。只讀 stdout 會在 stderr 管線緩衝區
-        # 填滿時死鎖；務必兩條 task 同時跑完再 wait() 收退出碼。
-        last_activity = [time.monotonic()]
-        drain = asyncio.gather(
-            _drain_stdout_progress(
-                process.stdout,
+        async def read_stdout(stream, on_activity):
+            finalizing_at, raw = await _drain_stdout_progress(
+                stream,
                 job_id,
                 on_stage=_profile_stage_hook(job_id),
-                on_activity=lambda: last_activity.__setitem__(0, time.monotonic()),
-            ),
-            _drain_stderr(process.stderr),
-        )
-        # An engine that prints nothing for the whole limit is taken to be stuck
-        # and is killed: this job would otherwise hold the engine queue for good.
-        stall_limit = time_limit(SLICE_STALL_TIMEOUT_SEC)
-        while not drain.done():
-            idle_left = last_activity[0] + stall_limit - time.monotonic()
-            if idle_left <= 0:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass  # exited on its own just now
-                try:
-                    await asyncio.wait_for(drain, _KILLED_ENGINE_DRAIN_SEC)
-                except Exception:
-                    logger.error("Killed slicing engine pid=%s did not close its pipes", process.pid)
-                # We killed it; it did not crash. No notify_launcher_if_prusa_crashed.
-                write_job_status(
-                    job_id,
-                    JobStatus.FAILED,
-                    error=(
-                        "Slicing timed out: the engine was killed after "
-                        f"{stall_limit:g} seconds with no progress"
-                    ),
-                    error_code="JOB_TIMEOUT",
-                )
-                return
-            await asyncio.wait({drain}, timeout=idle_left)
-        (finalizing_at, stdout), stderr = drain.result()
-        await process.wait()
+                on_activity=on_activity,
+            )
+            finalizing.append(finalizing_at)
+            return raw
+
+        # Same launcher as supports and hollowing: a timeout, a cancelled caller
+        # and a server shutdown all end the engine there, and stderr.log is
+        # written there in every case.
+        try:
+            returncode, stdout, stderr = await run_prusa_cli(
+                cmd,
+                stderr_file,
+                # An engine that prints nothing for the whole limit is taken to
+                # be stuck and is killed: this job would otherwise hold the
+                # engine queue for good.
+                stall_timeout_sec=time_limit(SLICE_STALL_TIMEOUT_SEC),
+                read_stdout=read_stdout,
+                env={"SLA_LAYER_RLE": "1"},
+            )
+        except EngineTimeoutError as e:
+            write_job_status(
+                job_id,
+                JobStatus.FAILED,
+                error=(
+                    "Slicing timed out: the engine was killed after "
+                    f"{e.timeout_sec:g} seconds with no progress"
+                ),
+                error_code="JOB_TIMEOUT",
+            )
+            return
+        finalizing_at = finalizing[0]
         _profile(profiling.mark, job_id, "engine-exited")
         _profile(profiling.measure, job_id, "engine-startup", "engine-spawn", "engine-first-stage")
         _profile(profiling.measure, job_id, "archive-tail", "engine-finalizing", "engine-archived")
@@ -706,14 +666,8 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                 job_id,
             )
 
-        # Save stderr for debugging
-        with open(stderr_file, "wb") as f:
-            f.write(stderr)
-
-        notify_launcher_if_prusa_crashed(process.returncode)
-
         failure = classify_slice_result(
-            exit_code=process.returncode,
+            exit_code=returncode,
             stdout=stdout,
             stderr=stderr,
             input_filename=input_file.name,
