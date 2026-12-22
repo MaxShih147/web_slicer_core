@@ -219,6 +219,9 @@ class V2OrthoProcessRequest(BaseModel):
     hex_grid_count: int = 10
     hex_pyramid_height: float = 3.0
     drain_hole_radius: float = 1.5
+    # Chamfer a flat base that has none before hollowing (openspec:
+    # auto-process-base-chamfer). Older frontends leave it out: no change.
+    chamfer_base: bool = False
 
 
 # ============================================================================
@@ -2610,6 +2613,7 @@ async def ortho_process(job_id: str, request: V2OrthoProcessRequest, background_
             hex_grid_count=request.hex_grid_count,
             hex_pyramid_height=request.hex_pyramid_height,
             drain_hole_radius=request.drain_hole_radius,
+            chamfer_base=request.chamfer_base,
         )
         return V2Response(success=True, message="Ortho processing pipeline started", data={"jobId": job_id})
     except APIError:
