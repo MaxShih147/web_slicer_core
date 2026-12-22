@@ -17,7 +17,7 @@ from typing import Dict, Optional, Sequence
 
 from . import profiling
 from .config import JOBS_DIR, SLA_ENGINE_CLI, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
-from .engine_job_queue import serialized_engine_job
+from .engine_job_queue import note_asked, serialized_engine_job
 from .power_throttling import disable_for_child
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
 from .preview_scale import preview_scale_for
@@ -25,6 +25,7 @@ from .prz_encoder import _compute_print_time, sl1_layer_names
 from .sla_operations import (
     EngineTimeoutError,
     SLICE_STALL_TIMEOUT_SEC,
+    SLICE_TOTAL_TIMEOUT_SEC,
     time_limit,
     generate_config_ini,
     run_prusa_cli,
@@ -262,6 +263,7 @@ def read_job_status(job_id: str) -> dict:
     generic JOB_FAILED, and a COMPLETED job without ``support_outcome`` simply
     carries no neutral hint.
     """
+    note_asked(job_id)  # the queue does not start a waiting job nobody asks about
     status_file = get_job_status_file(job_id)
     if status_file.exists():
         with open(status_file, "r") as f:
@@ -331,6 +333,24 @@ def create_job(job_id: str) -> Path:
     (job_dir / "output").mkdir(exist_ok=True)
     write_job_status(job_id, JobStatus.PENDING)
     return job_dir
+
+
+def mark_job_cancelled(job_id: str, reason: str = "Cancelled") -> None:
+    """Say on disk that the job was ended before it finished (JOB_CANCELLED).
+
+    Only the status, error and error_code change, and only for a job that has
+    not ended by itself; what it had already produced stays.
+    """
+    status_file = get_job_status_file(job_id)
+    try:
+        data = json.loads(status_file.read_text())
+    except (OSError, ValueError):
+        return  # no such job on disk: nothing to say
+    if data.get("status") not in (JobStatus.PENDING.value, JobStatus.PROCESSING.value):
+        return
+    data.update(status=JobStatus.FAILED.value, error=reason, error_code="JOB_CANCELLED")
+    status_file.write_text(json.dumps(data))
+    clear_job_progress(job_id)
 
 
 def interrupt_unfinished_jobs() -> int:
@@ -502,7 +522,7 @@ def _profile_stage_hook(job_id: str) -> Optional[Callable[[str, float], None]]:
     return on_stage
 
 
-@serialized_engine_job
+@serialized_engine_job(needs_page=False)  # goes on after its page has closed
 async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
     """Run PrusaSlicer in the background."""
     job_dir = get_job_dir(job_id)
@@ -636,6 +656,8 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                 # be stuck and is killed: this job would otherwise hold the
                 # engine queue for good.
                 stall_timeout_sec=time_limit(SLICE_STALL_TIMEOUT_SEC),
+                # ...and one that prints for ever is ended by the total limit.
+                timeout_sec=time_limit(SLICE_TOTAL_TIMEOUT_SEC),
                 read_stdout=read_stdout,
                 env={"SLA_LAYER_RLE": "1"},
             )
@@ -645,7 +667,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
                 JobStatus.FAILED,
                 error=(
                     "Slicing timed out: the engine was killed after "
-                    f"{e.timeout_sec:g} seconds with no progress"
+                    f"{e.timeout_sec:g} seconds" + (" with no progress" if e.stalled else "")
                 ),
                 error_code="JOB_TIMEOUT",
             )

@@ -236,7 +236,7 @@ class TestSlicingUsesTheLauncher:
         assert "--export-sla" in seen["cmd"]
         assert seen["stderr_file"] == job_dir / "stderr.log"
         assert seen["stall_timeout_sec"] == 120
-        assert seen["timeout_sec"] is None
+        assert seen["timeout_sec"] == 1800
         assert seen["env"] == {"SLA_LAYER_RLE": "1"}
         assert callable(seen["read_stdout"])
         assert _status(job_dir)["status"] == JobStatus.FAILED.value
@@ -244,7 +244,7 @@ class TestSlicingUsesTheLauncher:
     def test_a_stalled_slice_keeps_the_engine_stderr(self, job_dir, monkeypatch):
         engine = _Engine(stdout=[b"  5% => Slicing model\n"], stderr=[b"stuck here\n"], hang=True)
         _patch_exec(monkeypatch, engine)
-        monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, "0.05")
+        monkeypatch.setattr(jobs, "SLICE_STALL_TIMEOUT_SEC", 0.05)
 
         asyncio.run(asyncio.wait_for(jobs.run_slicing(JOB), timeout=5))
 

@@ -108,6 +108,10 @@ def job_timeout(error: str = None) -> APIError:
     return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
 
 
+def job_cancelled(error: str = None) -> APIError:
+    return APIError("JOB_CANCELLED", error or "The job was cancelled", 409, retryable=True)
+
+
 def job_interrupted(error: str = None) -> APIError:
     return APIError(
         "JOB_INTERRUPTED",

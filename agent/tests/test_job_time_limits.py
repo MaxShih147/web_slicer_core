@@ -158,7 +158,8 @@ def _run_slicing_with(monkeypatch, engine, limit):
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(sla_operations, "notify_launcher_if_prusa_crashed", lambda rc: None)
-    monkeypatch.setenv(sla_operations.TIME_LIMIT_OVERRIDE_ENV, str(limit))
+    # The silence limit alone: the test switch would shorten the total limit too.
+    monkeypatch.setattr(jobs, "SLICE_STALL_TIMEOUT_SEC", limit)
     asyncio.run(asyncio.wait_for(jobs.run_slicing(JOB), timeout=5))
 
 

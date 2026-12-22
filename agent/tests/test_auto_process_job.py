@@ -259,3 +259,44 @@ def test_a_run_that_waits_in_the_queue_still_lists_its_models(key, engine):
     waiting = asyncio.run(scenario())
     assert waiting["status"] == "pending"
     assert [item["state"] for item in waiting["autoProcess"]["items"]] == ["waiting"]
+
+
+def test_cancelling_a_run_keeps_what_is_done_and_ends_the_rest(key, engine, monkeypatch):
+    """job-limits-and-cancel: the first model keeps its result, the model in
+    hand and the one not started report JOB_CANCELLED, and the queue moves on."""
+    in_hand = asyncio.Event()
+
+    async def support(job_id, config):
+        if in_hand.is_set():  # only the first model's run ends by itself
+            await asyncio.sleep(100)
+        in_hand.set()
+        write_job_status(job_id, JobStatus.COMPLETED, has_support_mesh=True)
+
+    monkeypatch.setattr(auto_process.run_support_generation, "__wrapped__", support)
+
+    async def scenario():
+        job_id, tasks = await _start("support", key, n=3)
+        after = []
+
+        async def next_tab():
+            after.append("ran")
+
+        other = asyncio.ensure_future(get_engine_job_queue().run("another-tab", next_tab))
+        await _state(job_id, 0, "awaiting_placement")
+        first = (await _place(job_id, 0)).data["jobId"]
+        await _state(job_id, 1, "awaiting_placement")
+        second = (await _place(job_id, 1)).data["jobId"]
+        await _state(job_id, 1, "running")
+        write_job_status(second, JobStatus.PROCESSING)
+        assert (await api_v2.cancel_job(job_id)).data["cancelled"] is True
+        await asyncio.gather(*tasks.started, other)
+        return job_id, first, second, after
+
+    job_id, first, second, after = asyncio.run(scenario())
+    items = auto_process.snapshot(job_id)["items"]
+    assert [item["state"] for item in items] == ["finished", "failed", "failed"]
+    assert [item.get("code") for item in items] == [None, "JOB_CANCELLED", "JOB_CANCELLED"]
+    assert read_job_status(first)["status"] == JobStatus.COMPLETED.value
+    assert read_job_status(second)["error_code"] == "JOB_CANCELLED"
+    assert read_job_status(job_id)["error_code"] == "JOB_CANCELLED"
+    assert after == ["ran"]

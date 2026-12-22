@@ -93,9 +93,21 @@ HOLLOW_GENERATION_TIMEOUT_SEC = 120
 # decided 2026-12-10: x 2 held the queue too long), rounded up.
 # The browser's safety net (SILENT_LIMIT_MS in DS-Online) must stay above this.
 GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC = 660
-# Slicing has no total limit (a large model is rightly slow); this is how long
-# the engine may print nothing at all.
+# How long the slicing engine may print nothing at all.
 SLICE_STALL_TIMEOUT_SEC = 120
+# A slice that keeps printing but never ends. Wide on purpose: a large plate is
+# rightly slow. The longest slice measured (2026-12-16, 10M guide with image
+# blur on kuroshio) is 113 s; a full plate of such models is several times that.
+SLICE_TOTAL_TIMEOUT_SEC = 1800
+
+# The computations that run in a compute process (job-limits-and-cancel). Same
+# rule as above: longest run measured x 2.5 x 2, rounded up, never below 120 s.
+GUIDE_ORIENT_TIMEOUT_SEC = 240      # surgical-guide orientation: 45.7 s (10M)
+BASE_TIMEOUT_SEC = 150              # boundary detection / fitting / base: 29.8 s
+BOOLEAN_TIMEOUT_SEC = 150           # text emboss and engrave: 29.4 s (10M, whole round trip)
+MODEL_CHECK_TIMEOUT_SEC = 120       # scan detection, model type check: 7.1 s (5M)
+ORTHO_STEP_TIMEOUT_SEC = 120        # one step of the dental-model recipe asked for alone
+MODEL_PLACE_TIMEOUT_SEC = 120       # writing stored models out, placed: 1.9 s (10M)
 
 # Test switch: a positive number of seconds here replaces every limit above, so
 # a tester can reach a timeout without a model that really hangs.
@@ -3290,7 +3302,8 @@ async def perform_boolean(
 
     # In a process of its own: the agent stays responsive and the run can be killed.
     success, error, error_code = await run_in_process(
-        boolean_operation, mesh_a_path, mesh_b_path, operation, output_path
+        boolean_operation, mesh_a_path, mesh_b_path, operation, output_path,
+        timeout_sec=time_limit(BOOLEAN_TIMEOUT_SEC),
     )
 
     if not success:

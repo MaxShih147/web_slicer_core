@@ -33,18 +33,15 @@ from .api_v2 import V2OrthoProcessRequest, V2Response, V2StoredModel
 from .compute_process import run_in_process
 from .engine_job_queue import get_engine_job_queue
 from .errors import APIError, job_not_found, missing_body, validation_error
-from .jobs import create_job, create_job_id, run_support_generation, write_job_status
+from .jobs import create_job, create_job_id, mark_job_cancelled, run_support_generation, write_job_status
 from .models import JobStatus
 from .ortho_pipeline import run_ortho_pipeline
-from .sla_operations import EngineTimeoutError, time_limit
+from .sla_operations import GUIDE_ORIENT_TIMEOUT_SEC, EngineTimeoutError, time_limit
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v2", tags=["v2"])
 
-# The longest surgical-guide orientation measured is 45.7 s (10M); x 2.5 for a
-# slow machine x 2 margin, as the other limits are worked out.
-GUIDE_ORIENT_TIMEOUT_SEC = 240
 # How long the job waits for the page to place a model. The page answers on its
 # next status poll; past this it is gone, and the queue is not held for it.
 PLACEMENT_WAIT_SEC = 60
@@ -174,6 +171,14 @@ async def _run_batch(job_id: str) -> None:
 
     try:
         await get_engine_job_queue().run(job_id, work)
+        # Cancelled, or its page gone: the models done so far keep their result,
+        # the one in hand and the ones not started say so. (After a full run
+        # every model is finished or failed and this finds nothing.)
+        for item in batch.items:
+            if item.state not in ("finished", "failed"):
+                if item.job_id is not None:
+                    mark_job_cancelled(item.job_id)
+                _fail(item, "JOB_CANCELLED", "The run was cancelled")
     except Exception as exc:
         logger.exception("[auto_process:%s] job failed", job_id)
         write_job_status(job_id, JobStatus.FAILED, error=str(exc))

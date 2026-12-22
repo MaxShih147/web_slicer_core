@@ -34,6 +34,8 @@ from . import model_store, param_rules
 from .config import JOBS_DIR, engines_read_tables
 from .compute_process import run_in_process
 from .errors import (
+    job_cancelled,
+    job_timeout,
     APIError,
     boolean_failed,
     boolean_invalid_mesh,
@@ -84,7 +86,15 @@ from .models import (
     _extract_prz_timing_config,
     gate_blur,
 )
+from .engine_job_queue import get_engine_job_queue
 from .sla_operations import (
+    BASE_TIMEOUT_SEC,
+    GUIDE_ORIENT_TIMEOUT_SEC,
+    MODEL_CHECK_TIMEOUT_SEC,
+    MODEL_PLACE_TIMEOUT_SEC,
+    ORTHO_STEP_TIMEOUT_SEC,
+    EngineTimeoutError,
+    time_limit,
     generate_drain_holes,
     generate_hex_grid,
     load_trimesh,
@@ -498,6 +508,38 @@ def _stored_models(models: List[V2StoredModel]) -> _StoredModels:
     return _StoredModels(tuple((m.key, tuple(float(v) for v in m.matrix)) for m in models))
 
 
+_CALLER_CHECK_SEC = 0.5
+
+
+async def _for_caller(http: Optional[Request], work):
+    """Await ``work`` for the caller of a request, and end it when the caller
+    has gone (an aborted request, a closed tab): cancelling it is what kills
+    the compute process. A run past its limit answers JOB_TIMEOUT.
+
+    ``http`` is None when the endpoint function is called directly (tests).
+    """
+    task = asyncio.ensure_future(work)
+    try:
+        while not task.done():
+            if http is not None and await http.is_disconnected():
+                task.cancel()
+                await asyncio.wait({task})
+                raise job_cancelled("The caller left before the result was ready")
+            await asyncio.wait({task}, timeout=_CALLER_CHECK_SEC)
+        return task.result()
+    except EngineTimeoutError as exc:
+        raise job_timeout(f"The computation was ended after {exc.timeout_sec:g} seconds") from None
+    finally:
+        task.cancel()  # nothing once done; a cancelled handler (shutdown) takes it along
+
+
+async def _compute(http: Optional[Request], limit_sec: float, fn, *args, **kwargs):
+    """``fn`` in a compute process, under ``limit_sec``, for as long as the caller waits."""
+    return await _for_caller(
+        http, run_in_process(fn, *args, timeout_sec=time_limit(limit_sec), **kwargs)
+    )
+
+
 async def _land_model(model_data: dict, input_path) -> None:
     """_save_model_to_job, plus models named by key: those are placed and
     written in a compute process, then the entry points at the file."""
@@ -517,7 +559,8 @@ async def _land_model(model_data: dict, input_path) -> None:
         Path(input_path).unlink(missing_ok=True)
     elif not keep_tables:
         tables_path.unlink(missing_ok=True)
-    await run_in_process(
+    await _compute(
+        None, MODEL_PLACE_TIMEOUT_SEC,
         model_store.write_placed,
         list(stored.items),
         None if tables_only else str(input_path),
@@ -1656,7 +1699,7 @@ async def cut_model(job_id: str, request: V2CutRequest, background_tasks: Backgr
 
 
 @router.post("/slices/{job_id}/extend-bottom", response_model=V2Response)
-async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
+async def extend_bottom(job_id: str, request: V2ExtendBottomRequest, http: Request = None):
     """
     Extend bottom vertices of the hollow mesh downward.
 
@@ -1675,8 +1718,8 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest):
     if hollow_path is None:
         raise model_not_found("Hollow mesh not found for this job")
 
-    moved = await run_in_process(
-        _extend_bottom_file, hollow_path, request.bottom_z_threshold, request.extension_distance
+    moved = await _compute(
+        http, ORTHO_STEP_TIMEOUT_SEC, _extend_bottom_file, hollow_path, request.bottom_z_threshold, request.extension_distance
     )
 
     return V2Response(
@@ -1745,7 +1788,7 @@ def _extend_bottom_file(hollow_path, bottom_z_threshold: float, extension_distan
 
 
 @router.post("/slices/{job_id}/generate-drain-holes", response_model=V2Response)
-async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHolesRequest):
+async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHolesRequest, http: Request = None):
     """
     Generate drain hole cylinders at hex grid wall edge midpoints.
 
@@ -1764,8 +1807,8 @@ async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHol
         raise validation_error("wall_thickness must be >= 0")
 
     try:
-        faces = await run_in_process(
-            _drain_holes_file,
+        faces = await _compute(
+            http, ORTHO_STEP_TIMEOUT_SEC, _drain_holes_file,
             get_job_dir(job_id) / "output",
             hex_cell_radius=request.hex_cell_radius,
             wall_thickness=request.wall_thickness,
@@ -1808,7 +1851,7 @@ def _drain_holes_file(output_dir, **params) -> Optional[int]:
 
 
 @router.post("/slices/{job_id}/generate-hex-grid", response_model=V2Response)
-async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequest):
+async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequest, http: Request = None):
     """
     Generate honeycomb hex grid infill mesh using raycasting against hollow mesh.
 
@@ -1840,8 +1883,8 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
     except Exception as exc:
         raise internal_error(str(exc))
 
-    faces = await run_in_process(
-        _hex_grid_file,
+    faces = await _compute(
+        http, ORTHO_STEP_TIMEOUT_SEC, _hex_grid_file,
         job_dir,
         hollow_path,
         get_input_model_path(job_id),
@@ -1921,12 +1964,13 @@ async def boolean_operation_endpoint(
     mesh_b: UploadFile = File(..., description="Second mesh (STL)"),
     operation: str = Form(default="difference", description="Boolean operation: union, difference, or intersection"),
     parent_job_id: str = Form(default="", description="Parent job ID for debug export"),
+    http: Request = None,
 ):
     """
     Perform boolean operation on two meshes (experimental).
     """
     try:
-        return await _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id or None)
+        return await _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id or None, http)
     except APIError:
         raise
     except Exception as exc:
@@ -1937,7 +1981,7 @@ async def boolean_operation_endpoint(
 _boolean_step_counter = 0
 
 
-async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None):
+async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None, http=None):
     global _boolean_step_counter
     _boolean_step_counter += 1
     step = _boolean_step_counter
@@ -1988,8 +2032,9 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None)
             shutil.copy2(mesh_a_path, debug_dir / f"step{step}_{operation}_inputA{suffix_a}")
             shutil.copy2(mesh_b_path, debug_dir / f"step{step}_{operation}_inputB{suffix_b}")
 
-        result = await perform_boolean(job_dir, mesh_a_path, mesh_b_path, bool_op)
-    except APIError:
+        result = await _for_caller(http, perform_boolean(job_dir, mesh_a_path, mesh_b_path, bool_op))
+    except APIError as exc:  # past its limit, or the caller left: the job says which
+        write_job_status(job_id, JobStatus.FAILED, error=exc.message, error_code=exc.code)
         raise
     except Exception as exc:
         raise internal_error(str(exc))
@@ -2198,7 +2243,7 @@ async def download_prz_v2(job_id: str, request: Request):
 
 
 @router.post("/detect-boundary", response_model=V2Response)
-async def detect_boundary_endpoint(file: UploadFile = File(...)):
+async def detect_boundary_endpoint(file: UploadFile = File(...), http: Request = None):
     """Detect boundary edges on an uploaded STL mesh and return boundary loop points."""
     import asyncio
     import tempfile
@@ -2209,7 +2254,7 @@ async def detect_boundary_endpoint(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     try:
-        result = await run_in_process(detect_boundary, tmp_path)
+        result = await _compute(http, BASE_TIMEOUT_SEC, detect_boundary, tmp_path)
     finally:
         import os
         os.unlink(tmp_path)
@@ -2274,6 +2319,7 @@ async def smooth_boundary_endpoint(request: Request):
 async def apply_boundary_endpoint(
     file: UploadFile = File(...),
     data: str = Form(...),
+    http: Request = None,
 ):
     """
     Apply smoothed boundary to mesh vertices with gradual falloff.
@@ -2296,8 +2342,8 @@ async def apply_boundary_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await run_in_process(
-            apply_boundary_to_mesh,
+        stl_bytes = await _compute(
+            http, BASE_TIMEOUT_SEC, apply_boundary_to_mesh,
             tmp_path,
             original_points,
             smoothed_points,
@@ -2319,6 +2365,7 @@ async def generate_base_endpoint(
     file: UploadFile = File(...),
     elevation: float = Form(0.1),
     chamfer: bool = Form(False),
+    http: Request = None,
 ):
     """
     Generate base for dental mesh: wall + bottom.
@@ -2337,8 +2384,8 @@ async def generate_base_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await run_in_process(
-            generate_base,
+        stl_bytes = await _compute(
+            http, BASE_TIMEOUT_SEC, generate_base,
             tmp_path,
             elevation=elevation,
             chamfer=chamfer,
@@ -2358,6 +2405,7 @@ async def generate_base_endpoint(
 async def apply_boundary_and_base_endpoint(
     file: UploadFile = File(...),
     data: str = Form(...),
+    http: Request = None,
 ):
     """
     Consolidated base generation: apply the smoothed boundary AND generate the
@@ -2380,8 +2428,8 @@ async def apply_boundary_and_base_endpoint(
         tmp_path = tmp.name
 
     try:
-        stl_bytes = await run_in_process(
-            apply_boundary_then_base,
+        stl_bytes = await _compute(
+            http, BASE_TIMEOUT_SEC, apply_boundary_then_base,
             tmp_path,
             params["original_points"],
             params["smoothed_points"],
@@ -2441,6 +2489,7 @@ async def auto_orient_endpoint(
     debug: bool = Form(False),
     model_key: Optional[str] = Form(None),
     matrix: Optional[str] = Form(None),
+    http: Request = None,
 ):
     """
     Compute dental auto-orientation Euler angles for an uploaded model.
@@ -2466,7 +2515,8 @@ async def auto_orient_endpoint(
 
     if isinstance(model_key, str):
         # model-store: the model is already here; nothing was uploaded.
-        detail = await run_in_process(
+        detail = await _compute(
+            http, GUIDE_ORIENT_TIMEOUT_SEC,
             _with_placed_model, *_stored_form_model(model_key, matrix), _auto_orient_file, debug
         )
     else:
@@ -2477,7 +2527,7 @@ async def auto_orient_endpoint(
             tmp_path = tmp.name
 
         try:
-            detail = await run_in_process(_auto_orient_file, tmp_path, debug)
+            detail = await _compute(http, GUIDE_ORIENT_TIMEOUT_SEC, _auto_orient_file, tmp_path, debug)
         finally:
             os.unlink(tmp_path)
 
@@ -2536,7 +2586,7 @@ def _confirm_file(path: str, target) -> bool:
 
 
 @router.post("/classify-model", response_model=V2Response)
-async def classify_model_endpoint(file: UploadFile = File(...)):
+async def classify_model_endpoint(file: UploadFile = File(...), http: Request = None):
     """
     Classify an uploaded dental STL model and return its type.
 
@@ -2567,7 +2617,7 @@ async def classify_model_endpoint(file: UploadFile = File(...)):
         tmp_path = tmp.name
 
     try:
-        model_type = await run_in_process(_classify_file, tmp_path)
+        model_type = await _compute(http, MODEL_CHECK_TIMEOUT_SEC, _classify_file, tmp_path)
     finally:
         os.unlink(tmp_path)
 
@@ -2580,6 +2630,7 @@ async def confirm_model_type_endpoint(
     target_type: str = Form(...),
     model_key: Optional[str] = Form(None),
     matrix: Optional[str] = Form(None),
+    http: Request = None,
 ):
     """
     Confirm whether an uploaded dental STL model is of a specified type.
@@ -2603,7 +2654,8 @@ async def confirm_model_type_endpoint(
 
     if isinstance(model_key, str):
         # model-store: the model is already here; nothing was uploaded.
-        confirmed = await run_in_process(
+        confirmed = await _compute(
+            http, MODEL_CHECK_TIMEOUT_SEC,
             _with_placed_model, *_stored_form_model(model_key, matrix), _confirm_file, parsed_target
         )
         return V2Response(success=True, data={"confirmed": confirmed})
@@ -2632,11 +2684,31 @@ async def confirm_model_type_endpoint(
     # seconds, and on the event loop it stalled every other request
     # (intraoral-scan-confirm-perf D2).
     try:
-        confirmed = await run_in_process(_confirm_file, tmp_path, parsed_target)
+        confirmed = await _compute(http, MODEL_CHECK_TIMEOUT_SEC, _confirm_file, tmp_path, parsed_target)
     finally:
         os.unlink(tmp_path)
 
     return V2Response(success=True, data={"confirmed": confirmed})
+
+
+@router.post("/slices/{job_id}/cancel", response_model=V2Response)
+async def cancel_job(job_id: str):
+    """End a job that waits in the queue or runs (job-limits-and-cancel).
+
+    Waiting, it leaves the queue. Running, its engine or compute process is
+    killed and the next job starts. A one-click run ends as a whole: the models
+    already done keep their result. Either way the job then reports
+    JOB_CANCELLED. ``cancelled`` is false when there was nothing to end (the
+    job was never submitted, or is already over); its status is left as it is.
+    """
+    if not job_exists(job_id):
+        raise job_not_found(job_id)
+    cancelled = await get_engine_job_queue().cancel(job_id)
+    return V2Response(
+        success=True,
+        message="Job cancelled" if cancelled else "Job was not waiting or running",
+        data={"jobId": job_id, "cancelled": cancelled},
+    )
 
 
 @router.get("/slices/{job_id}", response_model=V2Response)

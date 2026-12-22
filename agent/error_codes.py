@@ -113,8 +113,16 @@ _GENERIC: Tuple[ErrorCodeSpec, ...] = (
         http_status=409,
         retryable=False,
         owner="python",
-        note="Job 超過時間上限，引擎已被背景服務強制結束"
-        "（產生支撐 300 秒、抽殼 120 秒、切片連續 120 秒沒有輸出）",
+        note="Job 或計算超過時間上限，已被背景服務強制結束"
+        "（上限表在 agent/sla_operations.py：產生支撐 300 秒、抽殼 120 秒、"
+        "切片連續 120 秒沒有輸出或總共 1800 秒、壓字與底座 150 秒、導板轉正 240 秒等）",
+    ),
+    ErrorCodeSpec(
+        code="JOB_CANCELLED",
+        http_status=409,
+        retryable=True,
+        owner="python",
+        note="Job 在完成前被取消：使用者按了取消、頁面已離開，或排隊時已經沒有頁面在查詢它",
     ),
     ErrorCodeSpec(
         code="JOB_INTERRUPTED",
