@@ -102,8 +102,8 @@ SLICE_TOTAL_TIMEOUT_SEC = 1800
 
 # The computations that run in a compute process (job-limits-and-cancel). Same
 # rule as above: longest run measured x 2.5 x 2, rounded up, never below 120 s.
-GUIDE_ORIENT_TIMEOUT_SEC = 240      # surgical-guide orientation: 45.7 s (10M)
-BASE_TIMEOUT_SEC = 150              # boundary detection / fitting / base: 29.8 s
+GUIDE_ORIENT_TIMEOUT_SEC = 250      # surgical-guide orientation: 49.3 s (10M)
+BASE_TIMEOUT_SEC = 310              # boundary detection / fitting / base: 62.0 s (5M scan)
 BOOLEAN_TIMEOUT_SEC = 150           # text emboss and engrave: 29.4 s (10M, whole round trip)
 MODEL_CHECK_TIMEOUT_SEC = 120       # scan detection, model type check: 7.1 s (5M)
 ORTHO_STEP_TIMEOUT_SEC = 120        # one step of the dental-model recipe asked for alone

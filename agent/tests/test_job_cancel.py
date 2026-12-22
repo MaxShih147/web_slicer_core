@@ -183,19 +183,18 @@ class TestCancelEndpoint:
 
 
 class _Caller:
-    """A request whose caller leaves after ``polls`` checks."""
+    """A request whose caller leaves after ``stays_sec``."""
 
-    def __init__(self, polls):
-        self.polls = polls
+    def __init__(self, stays_sec):
+        self.stays_sec = stays_sec
 
-    async def is_disconnected(self):
-        self.polls -= 1
-        return self.polls < 0
+    async def receive(self):
+        await asyncio.sleep(self.stays_sec)
+        return {"type": "http.disconnect"}
 
 
 class TestCallerGone:
-    def test_work_is_cancelled_when_the_caller_leaves(self, monkeypatch):
-        monkeypatch.setattr(api_v2, "_CALLER_CHECK_SEC", 0.01)
+    def test_work_is_cancelled_when_the_caller_leaves(self):
         ended = []
 
         async def work():
@@ -206,7 +205,7 @@ class TestCallerGone:
                 raise
 
         with pytest.raises(APIError) as caught:
-            asyncio.run(api_v2._for_caller(_Caller(polls=2), work()))
+            asyncio.run(api_v2._for_caller(_Caller(0.01), work()))
         assert caught.value.code == "JOB_CANCELLED"
         assert ended == ["cancelled"]
 
@@ -214,7 +213,7 @@ class TestCallerGone:
         async def work():
             return 7
 
-        assert asyncio.run(api_v2._for_caller(_Caller(polls=10**6), work())) == 7
+        assert asyncio.run(api_v2._for_caller(_Caller(100), work())) == 7
 
     def test_a_run_past_its_limit_answers_job_timeout(self):
         async def work():
@@ -223,6 +222,54 @@ class TestCallerGone:
         with pytest.raises(APIError) as caught:
             asyncio.run(api_v2._for_caller(None, work()))
         assert caught.value.code == "JOB_TIMEOUT"
+
+    def test_the_caller_leaving_is_seen_behind_the_origin_guard(self):
+        """The guard is a BaseHTTPMiddleware: behind it ``is_disconnected()``
+        never turns true, so the request's ``receive`` is what is watched."""
+        from starlette.applications import Starlette
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+
+        from agent.origin_write_guard import OriginWriteGuardMiddleware
+
+        ended = []
+
+        async def work():
+            try:
+                await asyncio.sleep(100)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        async def endpoint(request):
+            await request.body()
+            try:
+                await api_v2._for_caller(request, work())
+            except APIError as exc:
+                ended.append(exc.code)
+            return PlainTextResponse("")
+
+        app = Starlette(routes=[Route("/", endpoint, methods=["POST"])])
+        app.add_middleware(OriginWriteGuardMiddleware)
+
+        async def drive():
+            messages = [{"type": "http.request", "body": b"", "more_body": False}]
+
+            async def receive():
+                if messages:
+                    return messages.pop()
+                await asyncio.sleep(0.05)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                pass
+
+            scope = {"type": "http", "method": "POST", "path": "/", "raw_path": b"/", "query_string": b"",
+                     "headers": [], "http_version": "1.1", "scheme": "http", "server": ("127.0.0.1", 1), "client": ("127.0.0.1", 2)}
+            await asyncio.wait_for(app(scope, receive, send), 5)
+
+        asyncio.run(drive())
+        assert ended == ["cancelled", "JOB_CANCELLED"]
 
 
 # A binary STL of one triangle: enough to pass the upload checks.
@@ -247,11 +294,11 @@ class TestComputeLimits:
     @pytest.mark.parametrize(
         "path, form, fn, limit",
         [
-            ("/api/v2/generate-base", {}, "generate_base", 150),
-            ("/api/v2/detect-boundary", {}, "detect_boundary", 150),
+            ("/api/v2/generate-base", {}, "generate_base", 310),
+            ("/api/v2/detect-boundary", {}, "detect_boundary", 310),
             ("/api/v2/classify-model", {}, "_classify_file", 120),
             ("/api/v2/confirm-model-type", {"target_type": "intraoral_scan"}, "_confirm_file", 120),
-            ("/api/v2/auto-orient", {}, "_auto_orient_file", 240),
+            ("/api/v2/auto-orient", {}, "_auto_orient_file", 250),
         ],
     )
     def test_an_upload_computation_has_a_limit_and_reports_timeout(self, client, seen, path, form, fn, limit):

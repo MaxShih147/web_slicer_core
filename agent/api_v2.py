@@ -508,7 +508,15 @@ def _stored_models(models: List[V2StoredModel]) -> _StoredModels:
     return _StoredModels(tuple((m.key, tuple(float(v) for v in m.matrix)) for m in models))
 
 
-_CALLER_CHECK_SEC = 0.5
+async def _caller_gone(http: Request) -> None:
+    """Return when the caller of ``http`` has left. The body is read by now,
+    so the next thing the request receives is its disconnect.
+
+    Not ``http.is_disconnected()``: behind the origin guard (a
+    BaseHTTPMiddleware) that never turns true.
+    """
+    while (await http.receive())["type"] != "http.disconnect":
+        pass
 
 
 async def _for_caller(http: Optional[Request], work):
@@ -519,18 +527,20 @@ async def _for_caller(http: Optional[Request], work):
     ``http`` is None when the endpoint function is called directly (tests).
     """
     task = asyncio.ensure_future(work)
+    gone = asyncio.ensure_future(_caller_gone(http)) if http is not None else None
     try:
-        while not task.done():
-            if http is not None and await http.is_disconnected():
-                task.cancel()
-                await asyncio.wait({task})
-                raise job_cancelled("The caller left before the result was ready")
-            await asyncio.wait({task}, timeout=_CALLER_CHECK_SEC)
+        await asyncio.wait({task, gone} if gone else {task}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+            raise job_cancelled("The caller left before the result was ready")
         return task.result()
     except EngineTimeoutError as exc:
         raise job_timeout(f"The computation was ended after {exc.timeout_sec:g} seconds") from None
     finally:
         task.cancel()  # nothing once done; a cancelled handler (shutdown) takes it along
+        if gone:
+            gone.cancel()
 
 
 async def _compute(http: Optional[Request], limit_sec: float, fn, *args, **kwargs):
@@ -2696,14 +2706,17 @@ async def cancel_job(job_id: str):
     """End a job that waits in the queue or runs (job-limits-and-cancel).
 
     Waiting, it leaves the queue. Running, its engine or compute process is
-    killed and the next job starts. A one-click run ends as a whole: the models
-    already done keep their result. Either way the job then reports
-    JOB_CANCELLED. ``cancelled`` is false when there was nothing to end (the
-    job was never submitted, or is already over); its status is left as it is.
+    killed and the next job starts. A one-click run ends as a whole, named by
+    its own id or by the job of the model it is on: the models already done
+    keep their result. Either way the job then reports JOB_CANCELLED.
+    ``cancelled`` is false when there was nothing to end (the job was never
+    submitted, or is already over); its status is left as it is.
     """
+    from . import auto_process
+
     if not job_exists(job_id):
         raise job_not_found(job_id)
-    cancelled = await get_engine_job_queue().cancel(job_id)
+    cancelled = await get_engine_job_queue().cancel(auto_process.run_of(job_id) or job_id)
     return V2Response(
         success=True,
         message="Job cancelled" if cancelled else "Job was not waiting or running",

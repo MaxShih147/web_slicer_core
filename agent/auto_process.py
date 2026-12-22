@@ -114,6 +114,14 @@ def snapshot(job_id: str) -> Optional[dict]:
     return {"index": batch.index, "count": len(batch.items), "items": items}
 
 
+def run_of(job_id: str) -> Optional[str]:
+    """The run that ``job_id`` is one model of, or None."""
+    for run_id, batch in _batches.items():
+        if any(item.job_id == job_id for item in batch.items):
+            return run_id
+    return None
+
+
 def _forget_old_batches() -> None:
     now = time.monotonic()
     for job_id, batch in list(_batches.items()):

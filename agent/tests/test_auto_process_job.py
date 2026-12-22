@@ -300,3 +300,29 @@ def test_cancelling_a_run_keeps_what_is_done_and_ends_the_rest(key, engine, monk
     assert read_job_status(second)["error_code"] == "JOB_CANCELLED"
     assert read_job_status(job_id)["error_code"] == "JOB_CANCELLED"
     assert after == ["ran"]
+
+
+def test_cancelling_the_model_in_hand_ends_the_run(key, engine, monkeypatch):
+    """The page waits on the model's own job while it runs, so that is the id
+    its Cancel button sends: the run ends, as it does by its own id."""
+
+    async def support(job_id, config):
+        await asyncio.sleep(100)
+
+    monkeypatch.setattr(auto_process.run_support_generation, "__wrapped__", support)
+
+    async def scenario():
+        job_id, tasks = await _start("support", key, n=2)
+        await _state(job_id, 0, "awaiting_placement")
+        child = (await _place(job_id, 0)).data["jobId"]
+        await _state(job_id, 0, "running")
+        write_job_status(child, JobStatus.PROCESSING)
+        answer = (await api_v2.cancel_job(child)).data
+        await asyncio.gather(*tasks.started)
+        return job_id, child, answer
+
+    job_id, child, answer = asyncio.run(scenario())
+    assert answer == {"jobId": child, "cancelled": True}
+    assert [item.get("code") for item in auto_process.snapshot(job_id)["items"]] == ["JOB_CANCELLED", "JOB_CANCELLED"]
+    assert read_job_status(child)["error_code"] == "JOB_CANCELLED"
+    assert read_job_status(job_id)["error_code"] == "JOB_CANCELLED"
