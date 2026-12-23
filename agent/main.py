@@ -192,7 +192,7 @@ async def root():
         "cli_available": SLICER_ENGINE_CLI.exists(),
         # What this version understands beyond the first release; the page sends
         # the older form to a backend that does not list it.
-        "capabilities": ["indexed_mesh_v1", "ortho_result_indexed_v1", "model_store_v1", "auto_process_job_v1", "job_cancel_v1"],
+        "capabilities": ["indexed_mesh_v1", "ortho_result_indexed_v1", "model_store_v1", "auto_process_job_v1", "job_cancel_v1", "slice_library_save_v1"],
     }
 
 

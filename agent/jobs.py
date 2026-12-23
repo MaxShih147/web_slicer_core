@@ -743,6 +743,11 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
         # since-complete（design D1）以此為起點。
         _profile(profiling.mark, job_id, "completed")
         _profile(profiling.write_profile_json, job_id, job_dir)
+        # A page asked for this slice in the file library: save it now, page open
+        # or not. Not awaited, so the next job in the queue does not wait for it.
+        from . import library_save  # imports this module
+        if library_save.has_request(job_id):
+            asyncio.get_running_loop().run_in_executor(None, library_save.save_now, job_id)
 
     except Exception as e:
         write_job_status(job_id, JobStatus.FAILED, error=str(e))

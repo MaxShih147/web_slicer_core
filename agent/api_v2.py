@@ -2191,37 +2191,13 @@ def _decode_preview_rgb(field: Optional[dict]) -> Optional["np.ndarray"]:
     return np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3)
 
 
-@router.post("/slices/{job_id}/download.prz")
-async def download_prz_v2(job_id: str, request: Request):
-    """
-    Generate and stream a PRZ file from the .sl1 layers + posted config.
-
-    POST body is JSON:
-      - Mechado config fields (same structure as default profile), AND
-      - optional `preview_small`: { width, height, rgb_b64 } (raw RGB Uint8Array, base64)
-      - optional `preview_large`: { width, height, rgb_b64 }
-    The encoder will Lanczos-resize previews to PRZ's 116×116 / 290×290 slots.
-    """
-    status_data = _job_status_or_raise(job_id)
-    _require_completed(status_data, job_id)
-
+def prz_stream(job_id: str, status_data: dict, body: Dict[str, Any]):
+    """The .prz of a completed job, as chunks. ``body`` is download.prz's body:
+    optional previews, and a config that overrides the job's own."""
     sl1_path = get_job_dir(job_id) / "output" / "model.sl1"
     if not sl1_path.exists():
         raise file_not_found(".sl1 archive not found")
-
-    # config body 與 preview 皆為 optional。容忍空 body（不視為錯誤），
-    # 以便支援「config 已存在 job 內」的新流程。
-    raw = await request.body()
-    if raw:
-        try:
-            body = json.loads(raw)
-        except Exception:
-            raise validation_error("Request body must be valid JSON")
-        if not isinstance(body, dict):
-            raise validation_error("Request body must be a JSON object")
-    else:
-        body = {}
-
+    body = dict(body)
     preview_small_rgb = _decode_preview_rgb(body.pop("preview_small", None))
     preview_large_rgb = _decode_preview_rgb(body.pop("preview_large", None))
     config = _resolve_prz_download_config(job_id, body)
@@ -2242,6 +2218,37 @@ async def download_prz_v2(job_id: str, request: Request):
         preview_small_rgb=preview_small_rgb,
         preview_large_rgb=preview_large_rgb,
     )
+    return stream
+
+
+@router.post("/slices/{job_id}/download.prz")
+async def download_prz_v2(job_id: str, request: Request):
+    """
+    Generate and stream a PRZ file from the .sl1 layers + posted config.
+
+    POST body is JSON:
+      - Mechado config fields (same structure as default profile), AND
+      - optional `preview_small`: { width, height, rgb_b64 } (raw RGB Uint8Array, base64)
+      - optional `preview_large`: { width, height, rgb_b64 }
+    The encoder will Lanczos-resize previews to PRZ's 116×116 / 290×290 slots.
+    """
+    status_data = _job_status_or_raise(job_id)
+    _require_completed(status_data, job_id)
+
+    # config body 與 preview 皆為 optional。容忍空 body（不視為錯誤），
+    # 以便支援「config 已存在 job 內」的新流程。
+    raw = await request.body()
+    if raw:
+        try:
+            body = json.loads(raw)
+        except Exception:
+            raise validation_error("Request body must be valid JSON")
+        if not isinstance(body, dict):
+            raise validation_error("Request body must be a JSON object")
+    else:
+        body = {}
+
+    stream = prz_stream(job_id, status_data, body)
     if profiling.is_enabled():
         stream = _timed_prz_stream(job_id, get_job_dir(job_id), stream)
 
@@ -2250,6 +2257,36 @@ async def download_prz_v2(job_id: str, request: Request):
         media_type="application/octet-stream",
         headers={"Content-Disposition": "attachment; filename=model.prz"},
     )
+
+
+@router.post("/slices/{job_id}/library-save", response_model=V2Response)
+async def save_slice_to_library(job_id: str, request: Request):
+    """
+    Have the service save this slice to the file library when it is done
+    (openspec: slice-saved-by-service).
+
+    JSON body: library_url (this computer only), client_token, filename,
+    display_name, metadata, thumbnail_png_b64, preview_small, preview_large.
+    Sent again, it replaces what was kept. With an empty body the request kept
+    earlier is used. A job that is already completed is saved before the answer.
+    """
+    import asyncio
+    from . import library_save
+
+    if not job_exists(job_id):
+        raise job_not_found(job_id)
+    raw = await request.body()
+    if raw:
+        try:
+            library_save.keep_request(job_id, json.loads(raw), request.headers.get("origin"))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise validation_error(str(exc))
+    elif not library_save.has_request(job_id):
+        raise validation_error("No library-save request was kept for this job")
+    state = None
+    if read_job_status(job_id)["status"] == JobStatus.COMPLETED.value:
+        state = await asyncio.to_thread(library_save.save_now, job_id)
+    return V2Response(success=True, data={"librarySave": state or {"state": "waiting"}})
 
 
 @router.post("/detect-boundary", response_model=V2Response)
@@ -2783,6 +2820,10 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             items = auto_process.snapshot(job_id)
             if items is not None:
                 response_data["autoProcess"] = items
+            from . import library_save
+            saved = library_save.state_of(job_id)
+            if saved is not None:
+                response_data["librarySave"] = saved
 
             # Slice progress (percent + STAGE_* identifier) lives in the agent's
             # in-memory store, not status.json. The field is OMITTED entirely when
