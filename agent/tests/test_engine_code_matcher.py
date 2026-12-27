@@ -124,8 +124,8 @@ class TestCodeWithoutTheEnglishText:
 
 class TestFlowRoutingIsKept:
     """c: a declared code is only taken where the flow already recognizes it.
-    The engine reports EXPOSURE_TIME_OUT_OF_RANGE on every flow, but the
-    support flow has always routed that failure to its fallback."""
+    The support flow has no rule for UNPRINTABLE_OBJECT: it stops before the
+    step that finds one (clarify-model-error-causes D8)."""
 
     # Printed by the engine for exposure_time=500 against a 0-100 profile
     # (Task 2.6), with the stderr message that accompanies it.
@@ -135,9 +135,11 @@ class TestFlowRoutingIsKept:
     )
     EXPOSURE_STDERR = "Exposition time is out of printer profile bounds.\n"
 
-    def test_support_flow_still_routes_exposure_to_its_fallback(self):
+    def test_support_flow_routes_an_unlisted_code_to_its_fallback(self):
         result = classify_support_result(
-            stdout=self.PHZ_EXPOSURE, stderr=self.EXPOSURE_STDERR, support_stl_exists=False
+            stdout='PHZ_ERROR {"code":"UNPRINTABLE_OBJECT"}\n',
+            stderr="There are unprintable objects.\n",
+            support_stl_exists=False,
         )
         assert result.error_code == "SUPPORT_GENERATION_FAILED"
 

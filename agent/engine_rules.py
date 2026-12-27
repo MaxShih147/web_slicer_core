@@ -18,7 +18,9 @@ duplicated across both flows): the model/support-point mismatch marker, the
 model-out-of-bounds marker, the support flow's positive "has supports" /
 "not needed" success markers, the slice flow's process()-exception map
 (`_PROCESS_CODE_MAP`), its STL-parse-error detection, and its empty-model
-marker.
+marker. The support flow reads those same failures from rows of its own below:
+the slice flow checks them in an order that depends on the exit code, which
+this table does not carry.
 
 `exit_code` is deliberately NOT a field here (design D3): the fork's
 `validate()` failures used to return process exit 0 (`return 1` inside `bool`
@@ -192,7 +194,7 @@ ENGINE_RULES: Tuple[Rule, ...] = (
     ),
     Rule(
         code="EXPOSURE_TIME_OUT_OF_RANGE",
-        flows=("slice",),
+        flows=("support", "slice"),
         stream="stderr",
         # Covers both "Exposition time..." (F-12) and "Initial exposition
         # time..." (F-13).
@@ -243,6 +245,35 @@ ENGINE_RULES: Tuple[Rule, ...] = (
         matchers=(EngineCode("SUPPORT_MESH_EXPORT_FAILED"), Substring("Failed to export support mesh"),),
         priority=110,
     ),
+    # clarify-model-error-causes: these three used to end as
+    # SUPPORT_GENERATION_FAILED. Support flow only — see the module docstring.
+    Rule(
+        code="INVALID_MODEL",
+        flows=("support",),
+        stream="stderr",
+        # The third is what the reference engine prints, without a code, for a
+        # file it cannot load. The slice flow finds it by the file name.
+        matchers=(
+            EngineCode("INVALID_MODEL"),
+            Substring("Error: file is empty:"),
+            Substring("Loading of a model file failed"),
+        ),
+        priority=120,
+    ),
+    Rule(
+        code="MODEL_MESH_UNSLICEABLE",
+        flows=("support",),
+        stream="stderr",
+        matchers=(EngineCode("MODEL_MESH_UNSLICEABLE"), Substring("can not be sliced"),),
+        priority=130,
+    ),
+    Rule(
+        code="PAD_GENERATION_FAILED",
+        flows=("support",),
+        stream="stderr",
+        matchers=(EngineCode("PAD_GENERATION_FAILED"), Substring("No pad can be generated"),),
+        priority=140,
+    ),
 )
 
 
@@ -254,7 +285,7 @@ def find_code(flow: str, stderr: str, stdout: str = "") -> Optional[Rule]:
     message, whatever the rule priorities (spec: 命中 EngineCode 時直接採用).
     Within a tier, the lowest `priority` number wins. Only rules listed for
     `flow` are consulted, so a code the engine declares for a failure this
-    flow deliberately routes elsewhere (e.g. EXPOSURE_TIME_OUT_OF_RANGE in the
+    flow deliberately routes elsewhere (e.g. UNPRINTABLE_OBJECT in the
     support flow) is not picked up here either. Callers distinguish
     `fallback_by_design` rules via the returned `Rule.fallback_by_design`."""
     candidates = sorted((r for r in ENGINE_RULES if flow in r.flows), key=lambda r: r.priority)

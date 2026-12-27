@@ -31,7 +31,7 @@ from .config import SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
 from .preview_scale import preview_scale_for
-from .support_classifier import SupportClassification, classify_support_result
+from .support_classifier import FALLBACK_CODE, SupportClassification, classify_support_result
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,8 @@ class OperationResult:
     # Metadata
     metadata: Optional[Dict[str, Any]] = None
     # Structured verdict from the support-generation classifier (design D1).
-    # Only populated by generate_supports(); other operations leave it None.
+    # Set by generate_supports(), and by export_support_points() when it fails;
+    # other operations leave it None.
     classification: Optional[SupportClassification] = None
 
     def to_dict(self) -> dict:
@@ -313,8 +314,16 @@ FRONTEND_ONLY_CONFIG_FIELDS = frozenset({
 })
 
 
-def generate_config_ini(config: SLAConfig, output_path: Path) -> None:
-    """Generate the slicing engine INI config file from SLAConfig."""
+def generate_config_ini(
+    config: SLAConfig, output_path: Path, *, printer_known: bool = False
+) -> None:
+    """Generate the slicing engine INI config file from SLAConfig.
+
+    ``printer_known`` says the display size in ``config`` is the user's real
+    printer, and makes the engine refuse a model that does not fit it. Only a
+    slice may say so. The support flows get no printer from the caller and hold
+    the 120 x 68 default, which would refuse a model made for a larger one.
+    """
     lines = ["# Generated SLA config"]
     for field_name, value in config.model_dump().items():
         if field_name in FRONTEND_ONLY_CONFIG_FIELDS:
@@ -323,7 +332,13 @@ def generate_config_ini(config: SLAConfig, output_path: Path) -> None:
             lines.append(f"{field_name} = {1 if value else 0}")
         else:
             lines.append(f"{field_name} = {value}")
-    lines.append(f"bed_shape = {config.display_width},{config.display_height}")
+    w, h = config.display_width, config.display_height
+    if printer_known:
+        lines.append(f"bed_shape = 0x0,{w}x0,{w}x{h},0x{h}")
+    else:
+        # Not an outline: the engine reads no area from it and checks nothing.
+        # Leaving the line out is not the same - the engine then assumes a bed.
+        lines.append(f"bed_shape = {w},{h}")
     # Declare SLA technology explicitly so the CLI runs the SLA pipeline even
     # when --export-sla is omitted (the support-only fast path leaves it out;
     # without this the CLI would default to FFF).
@@ -725,16 +740,19 @@ async def export_support_points(
     returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file, stdout_file)
 
     # Judged on the file, not the exit code: this fork exits 0 from several
-    # failing paths (design D1), so a successful exit proves nothing. Error
-    # attribution for this operation is added in a later step; for now the raw
-    # stderr travels back so nothing is lost.
+    # failing paths (design D1), so a successful exit proves nothing.
     if not points_file.exists():
+        classification = classify_support_result(stdout, stderr, support_stl_exists=False)
+        if classification.status != JobStatus.FAILED:
+            # A "no supports needed" marker without the list it promises.
+            classification = SupportClassification(JobStatus.FAILED, FALLBACK_CODE)
         return OperationResult(
             success=False,
             operation=OperationType.EXPORT_SUPPORT_POINTS,
             job_id=job_id,
             error=stderr.decode("utf-8", errors="replace").strip()
             or "Support point export produced no file",
+            classification=classification,
         )
 
     return OperationResult(
@@ -771,7 +789,7 @@ async def slice_model(
     config_file = job_dir / "config.ini"
     stderr_file = job_dir / "stderr_slice.log"
 
-    generate_config_ini(config, config_file)
+    generate_config_ini(config, config_file, printer_known=True)
 
     with open(job_dir / "config.json", "w") as f:
         json.dump(config.model_dump(), f, indent=2)

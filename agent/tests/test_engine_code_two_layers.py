@@ -29,9 +29,8 @@ EXPECTED = {
     ("support", "head_penetration_invalid"): "SUPPORT_HEAD_PENETRATION_INVALID",
     ("support", "elevation_too_low"): "SUPPORT_ELEVATION_TOO_LOW",
     ("support", "pad_gap_conflict"): "SUPPORT_PAD_GAP_CONFLICT",
-    # The support flow has always routed these two to its fallback.
-    ("support", "exposure_out_of_range"): "SUPPORT_GENERATION_FAILED",
-    ("support", "mesh_unsliceable"): "SUPPORT_GENERATION_FAILED",
+    ("support", "exposure_out_of_range"): "EXPOSURE_TIME_OUT_OF_RANGE",
+    ("support", "mesh_unsliceable"): "MODEL_MESH_UNSLICEABLE",
     ("support", "support_points_model_mismatch"): "SUPPORT_POINTS_MODEL_MISMATCH",
     ("support", "support_mesh_export_failed"): "SUPPORT_MESH_EXPORT_FAILED",
     ("support", "success"): None,

@@ -566,7 +566,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
 
     # Generate config INI if config provided
     if config:
-        generate_config_ini(config, config_file)
+        generate_config_ini(config, config_file, printer_known=True)
         # Also save config as JSON for reference
         with open(job_dir / "config.json", "w") as f:
             json.dump(config.model_dump(), f, indent=2)
@@ -993,10 +993,14 @@ async def run_support_points_export(job_id: str, config: Optional[SLAConfig] = N
                 has_support_mesh=had_support_mesh,
             )
         else:
+            failure = result.classification
             write_job_status(
                 job_id,
                 JobStatus.FAILED,
                 error=result.error,
+                error_code=failure.error_code,
+                error_fields=failure.fields,
+                error_values=failure.values,
                 has_support_mesh=had_support_mesh,
             )
 

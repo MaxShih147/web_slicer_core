@@ -34,7 +34,6 @@ from agent.error_codes import ALL
 from agent.support_classifier import (
     HAS_SUPPORT_MARKERS,
     MODEL_MISMATCH_MARKER,
-    NONSPECIFIC_VALIDATE_MARKERS,
     NOT_NEEDED_MARKERS,
     OUT_OF_BOUNDS_MARKER,
     VALIDATE_CODE_MAP,
@@ -137,13 +136,6 @@ class TestValidateMessageContract:
         """Each support-specific validate() substring must exist in SLAPrint.cpp."""
         assert needle in slaprint_src, (
             f"validate marker for {code} drifted: {needle!r} no longer in SLAPrint.cpp"
-        )
-
-    @pytest.mark.parametrize("needle", NONSPECIFIC_VALIDATE_MARKERS)
-    def test_nonspecific_validate_needle_present(self, needle, slaprint_src):
-        """The non-support validate substrings (exposition / use-tilt) must exist."""
-        assert needle in slaprint_src, (
-            f"non-specific validate marker drifted: {needle!r} no longer in SLAPrint.cpp"
         )
 
 

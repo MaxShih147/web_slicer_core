@@ -252,8 +252,6 @@ class TestStep1ValidateErrors:
     @pytest.mark.parametrize(
         "stderr_text",
         [
-            "Exposition time is out of printer profile bounds.",
-            "Initial exposition time is out of printer profile bounds.",
             "Disabling the 'Use tilt' function causes the object to separate...",
         ],
     )
@@ -269,7 +267,7 @@ class TestStep1ValidateErrors:
         MUST carry BOTH raw stdout and stderr in the debug appendix."""
         result = classify_support_result(
             stdout="Slicing model\nSTDOUT_CHATTER_MARKER\n",
-            stderr="Exposition time is out of printer profile bounds.\nSTDERR_DETAIL_MARKER",
+            stderr="Disabling the 'Use tilt' function\nSTDERR_DETAIL_MARKER",
             support_stl_exists=False,
         )
         assert result.error_code == FALLBACK_CODE
