@@ -45,7 +45,7 @@
 
 ### D3：無法自然觸發的項目用模擬
 
-`NO_HEX_GRID_CELLS`、`PAD_GENERATION_FAILED`與「略過挖空」用 `monkeypatch` 替換內部步驟或 `sla_operations.run_engine_cli`。清單標為 `stub`，報告不得把它寫成真實觸發。
+`NO_HEX_GRID_CELLS`與 `PAD_GENERATION_FAILED` 用 `monkeypatch` 替換內部步驟或 `sla_operations.run_engine_cli`。清單標為 `stub`，報告不得把它寫成真實觸發。「略過挖空」已找到真實案例：60 × 20 × 20 mm 的底座。
 
 ### D4：挖空原因由後端判斷
 
@@ -56,6 +56,8 @@
 3. 其他 → `HOLLOW_GENERATION_FAILED`。
 
 只在失敗後才檢查，所以成功流程不會變慢，也不會多擋模型。
+
+壁厚小於或等於 0 時，直接歸為 `HOLLOW_GENERATION_FAILED`。2026-12-27 實測：壁厚為 0 時，參考引擎的訊息與「模型太薄」相同，Kuroshio 則說壁厚必須大於 0。只看訊息會讓兩個引擎的結果不同。
 
 ### D5：略過步驟不是失敗
 

@@ -2,21 +2,30 @@
 
 ## 1. 建立測試與現況基準（優先）
 
-- [ ] 1.1 從最新 `dev` 開分支 `improve/clarify-model-error-causes`。確認 `u-arch-ribs` 是否已合併。執行 `python -m pytest agent/tests -q`，記錄既有失敗
-- [ ] 1.2 重新編譯 Kuroshio（`cargo build --release`），記錄兩個引擎的 commit 與路徑
-- [ ] 1.3 建立測試模型產生器 `agent/tests/model_error_shapes.py`：空 STL、封閉方塊、裂縫方塊、開口方塊、3 mm 方塊、0.01 mm 薄片、零面積三角形、三面共邊的壞網格
-- [ ] 1.4 建立 `agent/tests/data/model_error_cases.json`，填入本變更的後端項目，狀態全為 `baseline`。涵蓋底座 4 項、一鍵處理 8 項、支撐 8 項、布林運算、共用 3 項與 Kuroshio 9 項
-- [ ] 1.5 在清單加入已完善的後端項目，防止改壞
-- [ ] 1.6 建立 `agent/tests/test_model_error_cases.py`，經由 API 執行真實案例，比對錯誤碼、HTTP 狀態、`message` 與 `data`
-- [ ] 1.7 加入模擬案例，並標記為 `stub`
-- [ ] 1.8 建立對照表工具 `agent/tools/model_error_report.py`
-- [ ] 1.9 分別以 Prusa 與 Kuroshio 執行案例測試，全部通過。把一筆改為 `done`，確認它會失敗，再改回來
-- [ ] 1.10 產生「修改前」對照表，並匯出真實回應給 DS-Online 測試使用
+- [x] 1.1 從最新 `dev` 開分支 `improve/clarify-model-error-causes`。確認 `u-arch-ribs` 是否已合併。執行 `python -m pytest agent/tests -q`，記錄既有失敗
+- [x] 1.2 重新編譯 Kuroshio（`cargo build --release`），記錄兩個引擎的 commit 與路徑
+- [x] 1.3 建立測試模型產生器 `agent/tests/model_error_shapes.py`：空 STL、封閉方塊、裂縫方塊、開口方塊、3 mm 方塊、0.01 mm 薄片、零面積三角形、三面共邊的壞網格
+- [x] 1.4 建立 `agent/tests/data/model_error_cases.json`，填入本變更的後端項目，狀態全為 `baseline`。涵蓋底座 4 項、一鍵處理 8 項、支撐 8 項、布林運算、共用 3 項與 Kuroshio 9 項
+- [x] 1.5 在清單加入已完善的後端項目，防止改壞
+- [x] 1.6 建立 `agent/tests/test_model_error_cases.py`，經由 API 執行真實案例，比對錯誤碼、HTTP 狀態、`message` 與 `data`
+- [x] 1.7 加入模擬案例，並標記為 `stub`
+- [x] 1.8 建立對照表工具 `agent/tools/model_error_report.py`
+- [x] 1.9 分別以 Prusa 與 Kuroshio 執行案例測試，全部通過。把一筆改為 `done`，確認它會失敗，再改回來
+- [x] 1.10 產生「修改前」對照表，並匯出真實回應給 DS-Online 測試使用
+
+第 1 組於 2026-12-27 完成：
+
+- 既有測試沒有失敗（1990 筆通過）。`u-arch-ribs` 已合併到 `dev`。
+- 清單共 57 筆：要修改 37、已完善 15、正常模型 5。其中 48 筆真實觸發，9 筆模擬。
+- 兩個引擎都全部通過。Prusa 建置編號 `20261130T100419Z`，Kuroshio commit `1368360`。沒有引擎時略過 20 筆。
+- 把 27 筆尚未修改的案例暫時改為 `done`：24 筆失敗。其餘 3 筆的錯誤碼不變，只改前端文字。
+- `UNPRINTABLE_OBJECT` 沒有列入：從 DS-Online 無法觸發，Kuroshio 也決定不開發。`SHRINKAGE_COMPENSATION_INVALID` 在後端就會擋下，不會執行到引擎。
+- 對照表與真實回應在 `baseline/`。重新產生：`python -m agent.tools.model_error_report --out <資料夾>`。
 
 ## 2. 開發前檢查點
 
-- [ ] 2.1 請 PM 確認：修改前對照表正確、文案可用
-- [ ] 2.2 確認第 1 組全部完成。未完成時不得開始第 3 組
+- [x] 2.1 請 PM 確認：修改前對照表正確、文案可用（文案 2026-12-24、對照表 2026-12-27 確認）
+- [x] 2.2 確認第 1 組全部完成。未完成時不得開始第 3 組
 
 ## 3. 登記錯誤碼
 
@@ -29,7 +38,7 @@
 
 - [ ] 4.1 底座生成的 4 項
 - [x] 4.2 支撐流程保留 4 個引擎錯誤碼（`INVALID_MODEL`、`MODEL_MESH_UNSLICEABLE`、`PAD_GENERATION_FAILED`、`EXPOSURE_TIME_OUT_OF_RANGE`），並更新 `test_support_classifier.py` 中的舊預期
-- [ ] 4.3 參數錯誤的 422 回應帶 `fields` 與 `values`
+- [ ] 4.3 參數錯誤的 422 回應帶 `fields` 與 `values`。`CONFIG_VALIDATION_ERROR` 與 `VALIDATION_ERROR` 帶 `fields`
 - [ ] 4.4 布林運算區分主模型、第二個模型與空結果
 - [ ] 4.5 挖空區分太薄與破洞
 - [ ] 4.6 一鍵處理保留 `NO_HEX_GRID_CELLS` 與布林錯誤碼

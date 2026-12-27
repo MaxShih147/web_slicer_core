@@ -1,0 +1,1961 @@
+{"_readme": "模型功能錯誤案例的唯一清單。kind：change 要修改、keep 已完善、control 正常模型。status：baseline 比對 current、done 比對 expected。current 是 2026-12-27 實際執行的結果；已是 done 的案例，current 取自修改前的後端 4be2393 與 Kuroshio e098843。沒有寫 message 表示不比對文字。",
+"cases": [
+{
+ "id": "base-empty-model",
+ "feature": "底座生成",
+ "item": "模型是空的，或無法載入",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "generate_base",
+  "model": "empty"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "Empty mesh: <path>",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL"
+ }
+},
+{
+ "id": "base-detect-empty-model",
+ "feature": "底座生成",
+ "item": "模型是空的，或無法載入",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "detect_boundary",
+  "model": "empty"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "Empty mesh: <path>",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL"
+ }
+},
+{
+ "id": "base-no-boundary",
+ "feature": "底座生成",
+ "item": "找不到底座邊界",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "generate_base",
+  "model": "closed_box"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "No boundary loops found on mesh",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_BOUNDARY_NOT_FOUND"
+ }
+},
+{
+ "id": "base-boundary-lost",
+ "feature": "底座生成",
+ "item": "轉正後開口消失",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "generate_base",
+  "model": "cracked_box",
+  "skip_orient": "true"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "No boundary loops found after orientation",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_BOUNDARY_LOST_AFTER_ORIENT"
+ }
+},
+{
+ "id": "base-smooth-empty-loop",
+ "feature": "底座生成",
+ "item": "其他計算失敗",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "smooth_boundary",
+  "loops": [
+   {
+    "points": []
+   }
+  ]
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "axis 1 is out of bounds for array of dimension 1",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_GENERATION_FAILED"
+ }
+},
+{
+ "id": "base-point-count-mismatch",
+ "feature": "底座生成",
+ "item": "其他計算失敗",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "apply_boundary_and_base",
+  "model": "open_box",
+  "original_points": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    0
+   ],
+   [
+    0,
+    1,
+    0
+   ]
+  ],
+  "smoothed_points": [
+   [
+    0,
+    0,
+    0
+   ]
+  ]
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "Point count mismatch: 3 vs 1",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_GENERATION_FAILED"
+ }
+},
+{
+ "id": "base-unexpected-crash",
+ "feature": "底座生成",
+ "item": "非預期的程式錯誤",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "generate_base",
+  "model": "open_box",
+  "stub": "boundary_crashes"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "unexpected",
+  "data": {}
+ },
+ "expected": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "unexpected",
+  "data": {}
+ }
+},
+{
+ "id": "base-detect-closed-box",
+ "feature": "底座生成",
+ "item": "只偵測邊界，模型沒有開口",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "detect_boundary",
+  "model": "closed_box"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "No boundary loops found",
+  "data": {
+   "loops": []
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "No boundary loops found",
+  "data": {
+   "loops": []
+  }
+ }
+},
+{
+ "id": "base-ok",
+ "feature": "底座生成",
+ "item": "正常模型",
+ "kind": "control",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "generate_base",
+  "model": "open_box"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "file": true
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "file": true
+  }
+ }
+},
+{
+ "id": "ortho-hollow-other",
+ "feature": "一鍵處理",
+ "item": "挖空失敗，原因無法細分",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base",
+  "body": {
+   "hollowing_min_thickness": 0
+  }
+ },
+ "note": "錯誤碼不變，只改前端文字",
+ "status": "baseline",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "HOLLOW_GENERATION_FAILED",
+   "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": false,
+   "code": "HOLLOW_GENERATION_FAILED",
+   "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: hollowing-min-thickness must be > 0 (got 0)\n",
+   "data": {}
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_GENERATION_FAILED",
+  "data": {}
+ }
+},
+{
+ "id": "ortho-too-thin",
+ "feature": "一鍵處理",
+ "item": "模型太薄，沒有空間挖空",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "box_3mm"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_GENERATION_FAILED",
+  "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_MODEL_TOO_THIN",
+  "data": {}
+ }
+},
+{
+ "id": "ortho-open-mesh",
+ "feature": "一鍵處理",
+ "item": "模型有破洞，無法挖空",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base_open"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_GENERATION_FAILED",
+  "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_INVALID_MESH",
+  "data": {}
+ }
+},
+{
+ "id": "ortho-no-hex-cells",
+ "feature": "一鍵處理",
+ "item": "六角網格沒有格子",
+ "kind": "change",
+ "trigger": "stub",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base",
+  "stub": "no_hex_cells"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_FAILED",
+  "message": "Job failed: Step 4: Hex grid generation failed - no cells built",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "NO_HEX_GRID_CELLS",
+  "data": {}
+ }
+},
+{
+ "id": "ortho-boolean-empty",
+ "feature": "一鍵處理",
+ "item": "模型合併或相減失敗",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base",
+  "body": {
+   "hex_wall_thickness": 200
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_FAILED",
+  "message": "Job failed: Boolean operation resulted in empty mesh",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "BOOLEAN_EMPTY_RESULT",
+  "data": {}
+ }
+},
+{
+ "id": "ortho-no-drill-axis",
+ "feature": "一鍵處理",
+ "item": "手術導板找不到鑽孔方向",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "auto_orient",
+  "model": "closed_box"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "rotation_rad": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "rotation_rad": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "orientOutcome": "AUTO_ORIENT_NO_DRILL_AXIS"
+  }
+ }
+},
+{
+ "id": "ortho-hollow-skipped",
+ "feature": "一鍵處理",
+ "item": "挖空空間太窄",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base_narrow"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ }
+},
+{
+ "id": "ortho-ok",
+ "feature": "一鍵處理",
+ "item": "正常模型",
+ "kind": "control",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ }
+},
+{
+ "id": "support-invalid-model",
+ "feature": "產生支撐",
+ "item": "引擎讀不到模型",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "zero_area",
+  "config": {
+   "supports_enable": true
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "SUPPORT_GENERATION_FAILED",
+   "message": "stdout:\n<time> [error]   stl_open_count_facets: The input is an empty file: <path>\n\n---\nstderr:\n<path>: Loading of a model file failed.\n",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed",
+    "supportOutcome": "SUPPORT_NOT_NEEDED"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "data": {}
+ }
+},
+{
+ "id": "support-too-thin",
+ "feature": "產生支撐",
+ "item": "模型比一層還薄",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "sheet_0.01mm",
+  "config": {
+   "supports_enable": true
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "SUPPORT_GENERATION_FAILED",
+   "message": "stdout:\n  0% => Assembling model from parts\n  9% => Hollowing model\n 18% => Drilling holes into model.\n 27% => Slicing model\nPHZ_ERROR {\"code\":\"MODEL_MESH_UNSLICEABLE\"}\n\n---\nstderr:\nModel named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.15 mm) is too lar…",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "data": {}
+ }
+},
+{
+ "id": "support-pad-failed",
+ "feature": "產生支撐",
+ "item": "無法產生支撐底座",
+ "kind": "change",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true
+  },
+  "stub": "engine:PAD_GENERATION_FAILED"
+ },
+ "status": "done",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_GENERATION_FAILED",
+  "message": "stdout:\nPHZ_ERROR {\"code\":\"PAD_GENERATION_FAILED\"}\n\n---\nstderr:\n",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "PAD_GENERATION_FAILED",
+  "data": {}
+ }
+},
+{
+ "id": "support-elevation-low",
+ "feature": "產生支撐",
+ "item": "抬升高度不足",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "support_object_elevation": 0.5
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_ELEVATION_TOO_LOW",
+  "message": "support_object_elevation must be at least 2.20mm given the current head/pillar dimensions",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_ELEVATION_TOO_LOW",
+  "data": {
+   "fields": [
+    "support_object_elevation",
+    "support_head_front_diameter",
+    "support_pillar_diameter",
+    "support_head_width",
+    "support_head_penetration"
+   ],
+   "values": {
+    "min_support_object_elevation": 2.2,
+    "support_object_elevation": 0.5
+   }
+  }
+ }
+},
+{
+ "id": "support-pad-gap",
+ "feature": "產生支撐",
+ "item": "底座安全距離小於間隙",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "pad_enable": true,
+   "pad_around_object": true,
+   "pad_object_gap": 3
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PAD_GAP_CONFLICT",
+  "message": "pad_object_gap must not exceed the effective support_base_safety_distance",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PAD_GAP_CONFLICT",
+  "data": {
+   "fields": [
+    "support_base_safety_distance",
+    "pad_object_gap"
+   ],
+   "values": {
+    "effective_support_base_safety_distance": 1.0,
+    "pad_object_gap": 3.0
+   }
+  }
+ }
+},
+{
+ "id": "support-pad-slope",
+ "feature": "產生支撐",
+ "item": "底墊斜度不合",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "pad_enable": true,
+   "pad_wall_slope": 50
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "PAD_CONFIG_INVALID",
+  "message": "pad_wall_slope must be at least 51.4° given the current pad_wall_thickness and pad_brim_size",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "PAD_CONFIG_INVALID",
+  "data": {
+   "fields": [
+    "pad_wall_slope",
+    "pad_wall_thickness",
+    "pad_brim_size"
+   ],
+   "values": {
+    "min_pad_wall_slope": 51.4,
+    "pad_wall_slope": 50.0
+   }
+  }
+ }
+},
+{
+ "id": "support-head-wide",
+ "feature": "產生支撐",
+ "item": "接觸點大於支撐柱",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "support_head_front_diameter": 1.5
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_TOO_WIDE",
+  "message": "support_head_front_diameter must not exceed support_pillar_diameter",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_TOO_WIDE",
+  "data": {
+   "fields": [
+    "support_head_front_diameter",
+    "support_pillar_diameter"
+   ]
+  }
+ }
+},
+{
+ "id": "support-head-deep",
+ "feature": "產生支撐",
+ "item": "穿透深度太大",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "support_head_penetration": 2
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_PENETRATION_INVALID",
+  "message": "support_head_penetration must not exceed support_head_width",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_PENETRATION_INVALID",
+  "data": {
+   "fields": [
+    "support_head_penetration",
+    "support_head_width"
+   ]
+  }
+ }
+},
+{
+ "id": "support-points-model-too-thin",
+ "feature": "產生支撐",
+ "item": "匯出支撐點失敗",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "points",
+  "model": "sheet_0.01mm"
+ },
+ "extra": "PM 於 2026-12-27 加入，不在 46 項內",
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "JOB_FAILED",
+   "message": "Job failed: Model named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.15 mm) is too large relative to the height of the object (0.01 mm). Try lowering the layer height.",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "data": {}
+ }
+},
+{
+ "id": "support-points-other-model",
+ "feature": "產生支撐",
+ "item": "支撐點屬於另一個模型",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "box_10mm",
+  "config": {
+   "supports_enable": true
+  },
+  "points": {
+   "of": "sphere"
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINTS_MODEL_MISMATCH",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINTS_MODEL_MISMATCH",
+  "data": {}
+ }
+},
+{
+ "id": "support-sampling-failed",
+ "feature": "產生支撐",
+ "item": "找不到支撐點位置",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "stub": "engine:SUPPORT_POINT_SAMPLING_FAILED"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINT_SAMPLING_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINT_SAMPLING_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ }
+},
+{
+ "id": "support-shrinkage-zero",
+ "feature": "產生支撐",
+ "item": "收縮補償設為零",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "shrinkage_compensation": true,
+   "shrinkage_compensation_x": 0
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SHRINKAGE_COMPENSATION_INVALID",
+  "message": "shrinkage compensation of exactly 0% makes the object transform singular; use a nonzero value or disable shrinkage_compensation",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SHRINKAGE_COMPENSATION_INVALID",
+  "message": "shrinkage compensation of exactly 0% makes the object transform singular; use a nonzero value or disable shrinkage_compensation",
+  "data": {}
+ }
+},
+{
+ "id": "support-out-of-bounds",
+ "feature": "產生支撐",
+ "item": "模型超出列印範圍",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "stub": "engine:MODEL_OUT_OF_BOUNDS"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_OUT_OF_BOUNDS",
+  "message": "stdout:\nPHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\n\n---\nstderr:\n",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_OUT_OF_BOUNDS",
+  "message": "stdout:\nPHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\n\n---\nstderr:\n",
+  "data": {}
+ }
+},
+{
+ "id": "support-export-failed",
+ "feature": "產生支撐",
+ "item": "支撐做好了但存檔失敗",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "stub": "engine:SUPPORT_MESH_EXPORT_FAILED"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_MESH_EXPORT_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_MESH_EXPORT_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ }
+},
+{
+ "id": "support-base-diameter-zero",
+ "feature": "產生支撐",
+ "item": "連接跨距或底座直徑是 0",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "support_base_diameter": 0
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PARAM_INVALID",
+  "message": "support_base_diameter: Input should be greater than or equal to 0.0002",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "support_base_diameter"
+     ],
+     "msg": "Input should be greater than or equal to 0.0002"
+    }
+   ]
+  }
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PARAM_INVALID",
+  "message": "support_base_diameter: Input should be greater than or equal to 0.0002",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "support_base_diameter"
+     ],
+     "msg": "Input should be greater than or equal to 0.0002"
+    }
+   ]
+  }
+ }
+},
+{
+ "id": "support-point-base-zero",
+ "feature": "產生支撐",
+ "item": "手動支撐點的底座直徑是 0",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true
+  },
+  "points": {
+   "of": "sphere",
+   "base_radius_mm": 0
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_POINT_PARAM_INVALID",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "points",
+      0,
+      "base_radius_mm"
+     ],
+     "msg": "must be at least 0.0001"
+    }
+   ]
+  }
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_POINT_PARAM_INVALID",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "points",
+      0,
+      "base_radius_mm"
+     ],
+     "msg": "must be at least 0.0001"
+    }
+   ]
+  }
+ }
+},
+{
+ "id": "support-ok",
+ "feature": "產生支撐",
+ "item": "正常模型",
+ "kind": "control",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ }
+},
+{
+ "id": "boolean-model-broken",
+ "feature": "壓字與加強桿",
+ "item": "模型破損",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "boolean",
+  "a": "three_faces_one_edge",
+  "b": "box_2mm_inside",
+  "operation": "union"
+ },
+ "note": "錯誤碼不變，只在模型破損時使用",
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_INVALID_MESH",
+  "message": "The model mesh contains geometry errors and could not be processed.",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_INVALID_MESH"
+ }
+},
+{
+ "id": "boolean-tool-broken",
+ "feature": "壓字與加強桿",
+ "item": "文字或加強桿的形狀有誤",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "boolean",
+  "a": "box_10mm",
+  "b": "three_faces_one_edge",
+  "operation": "union"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_INVALID_MESH",
+  "message": "The model mesh contains geometry errors and could not be processed.",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_TOOL_MESH_INVALID"
+ }
+},
+{
+ "id": "boolean-empty-result",
+ "feature": "壓字與加強桿",
+ "item": "壓印後模型整個消失",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "boolean",
+  "a": "box_2mm_inside",
+  "b": "box_30mm_around",
+  "operation": "difference"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_FAILED",
+  "message": "Boolean operation resulted in empty mesh",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_EMPTY_RESULT"
+ }
+},
+{
+ "id": "boolean-other-failure",
+ "feature": "壓字與加強桿",
+ "item": "壓印或合併計算失敗",
+ "kind": "change",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "boolean",
+  "a": "box_10mm",
+  "b": "box_2mm_inside",
+  "operation": "union",
+  "stub": "boolean_fails"
+ },
+ "note": "錯誤碼不變，只改前端文字",
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_FAILED",
+  "message": "Boolean operation failed",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_FAILED"
+ }
+},
+{
+ "id": "boolean-ok",
+ "feature": "壓字與加強桿",
+ "item": "正常模型",
+ "kind": "control",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "boolean",
+  "a": "box_10mm",
+  "b": "box_2mm_inside",
+  "operation": "difference"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "Boolean difference completed",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "Boolean difference completed",
+  "data": {}
+ }
+},
+{
+ "id": "upload-truncated",
+ "feature": "各功能共用",
+ "item": "上傳的模型檔案損毀",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "truncated"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: binary STL size 63964 does not match its header (1280 triangles need exactly 64084 bytes)",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "data": {
+   "reason": "TRUNCATED"
+  }
+ }
+},
+{
+ "id": "upload-empty",
+ "feature": "各功能共用",
+ "item": "上傳的模型檔案損毀",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "empty"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: not a binary STL and does not start with 'solid'",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "data": {
+   "reason": "EMPTY"
+  }
+ }
+},
+{
+ "id": "upload-bad-header",
+ "feature": "各功能共用",
+ "item": "上傳的模型檔案損毀",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "not_stl"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: not a binary STL and does not start with 'solid'",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "data": {
+   "reason": "BAD_HEADER"
+  }
+ }
+},
+{
+ "id": "config-out-of-range",
+ "feature": "各功能共用",
+ "item": "某項設定超出範圍",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true,
+   "pad_wall_slope": 10
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 422,
+  "success": false,
+  "code": "CONFIG_VALIDATION_ERROR",
+  "message": "Value error, pad_wall_slope must be between 45 and 90 degrees, got 10.0",
+  "data": {}
+ },
+ "expected": {
+  "http": 422,
+  "success": false,
+  "code": "CONFIG_VALIDATION_ERROR",
+  "data": {
+   "fields": [
+    "pad_wall_slope"
+   ]
+  }
+ }
+},
+{
+ "id": "request-field-invalid",
+ "feature": "各功能共用",
+ "item": "送出的資料有欄位無效",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "confirm_type",
+  "model": "sphere",
+  "target_type": "no_such_type"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 400,
+  "success": false,
+  "code": "VALIDATION_ERROR",
+  "message": "Invalid target_type 'no_such_type'. Must be one of: dental_model, u_shaped_dental_model, crown, bridge, splint, surgical_guide, intraoral_scan, other",
+  "data": {}
+ },
+ "expected": {
+  "http": 400,
+  "success": false,
+  "code": "VALIDATION_ERROR",
+  "data": {
+   "fields": [
+    "target_type"
+   ]
+  }
+ }
+},
+{
+ "id": "job-timeout",
+ "feature": "各功能共用",
+ "item": "處理太久",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "stub": "engine_timeout"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_TIMEOUT",
+  "message": "Support generation timed out: the engine was killed after 600 seconds",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_TIMEOUT",
+  "message": "Support generation timed out: the engine was killed after 600 seconds",
+  "data": {}
+ }
+},
+{
+ "id": "job-interrupted",
+ "feature": "各功能共用",
+ "item": "處理途中本機服務重啟",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "interrupted_job"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_INTERRUPTED",
+  "message": "The agent restarted before this job finished",
+  "data": {}
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_INTERRUPTED",
+  "message": "The agent restarted before this job finished",
+  "data": {}
+ }
+},
+{
+ "id": "job-not-found",
+ "feature": "各功能共用",
+ "item": "找不到這次處理的資料",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "job_status",
+  "job": "00000000-0000-0000-0000-000000000000"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 404,
+  "success": false,
+  "code": "JOB_NOT_FOUND",
+  "message": "Job <id> not found",
+  "data": {}
+ },
+ "expected": {
+  "http": 404,
+  "success": false,
+  "code": "JOB_NOT_FOUND",
+  "message": "Job <id> not found",
+  "data": {}
+ }
+},
+{
+ "id": "job-already-executed",
+ "feature": "各功能共用",
+ "item": "重複執行已完成的處理",
+ "kind": "keep",
+ "trigger": "stub",
+ "engines": [],
+ "do": {
+  "flow": "run_twice",
+  "model": "sphere",
+  "stub": "engine:MODEL_MESH_UNSLICEABLE"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 409,
+  "success": false,
+  "code": "JOB_ALREADY_EXECUTED",
+  "message": "Job <id> has already been executed and cannot be modified",
+  "data": {}
+ },
+ "expected": {
+  "http": 409,
+  "success": false,
+  "code": "JOB_ALREADY_EXECUTED",
+  "message": "Job <id> has already been executed and cannot be modified",
+  "data": {}
+ }
+},
+{
+ "id": "model-not-found",
+ "feature": "各功能共用",
+ "item": "找不到模型",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "slice",
+  "model": null
+ },
+ "status": "baseline",
+ "current": {
+  "http": 404,
+  "success": false,
+  "code": "MODEL_NOT_FOUND",
+  "message": "No models have been added to this job",
+  "data": {}
+ },
+ "expected": {
+  "http": 404,
+  "success": false,
+  "code": "MODEL_NOT_FOUND",
+  "message": "No models have been added to this job",
+  "data": {}
+ }
+},
+{
+ "id": "origin-forbidden",
+ "feature": "各功能共用",
+ "item": "從不允許的網址使用",
+ "kind": "keep",
+ "trigger": "real",
+ "engines": [],
+ "do": {
+  "flow": "foreign_origin"
+ },
+ "status": "baseline",
+ "current": {
+  "http": 403,
+  "success": false,
+  "code": "ORIGIN_FORBIDDEN",
+  "message": "Origin not allowed",
+  "data": {}
+ },
+ "expected": {
+  "http": 403,
+  "success": false,
+  "code": "ORIGIN_FORBIDDEN",
+  "message": "Origin not allowed",
+  "data": {}
+ }
+},
+{
+ "id": "engine-points-required",
+ "feature": "引擎",
+ "item": "沒有支撐點",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "support",
+  "model": "sphere",
+  "config": {
+   "supports_enable": true
+  },
+  "points": {
+   "of": "sphere",
+   "empty": true
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "SUPPORT_POINTS_REQUIRED",
+   "message": "Cannot proceed without support points! Add support points or disable support generation.",
+   "data": {
+    "fields": [
+     "supports_enable"
+    ]
+   }
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed",
+    "supportOutcome": "SUPPORT_NOT_NEEDED"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINTS_REQUIRED",
+  "data": {
+   "fields": [
+    "supports_enable"
+   ]
+  }
+ }
+},
+{
+ "id": "engine-invalid-model",
+ "feature": "引擎",
+ "item": "模型是空的或面積為零",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "zero_area",
+  "config": {
+   "supports_enable": false,
+   "display_width": 120,
+   "display_height": 68
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "INVALID_MODEL",
+   "message": "<path>: Loading of a model file failed.",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "data": {}
+ }
+},
+{
+ "id": "engine-too-thin",
+ "feature": "引擎",
+ "item": "模型比一層還薄",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "sheet_0.01mm",
+  "config": {
+   "supports_enable": true,
+   "display_width": 120,
+   "display_height": 68
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "MODEL_MESH_UNSLICEABLE",
+   "message": "Model named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.05 mm) is too large relative to the height of the object (0.01 mm). Try lowering the layer height.",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "data": {}
+ }
+},
+{
+ "id": "engine-exposure",
+ "feature": "引擎",
+ "item": "曝光時間超出印表機範圍",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "sphere",
+  "config": {
+   "supports_enable": false,
+   "display_width": 120,
+   "display_height": 68,
+   "exposure_time": 500
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "EXPOSURE_TIME_OUT_OF_RANGE",
+   "message": "Exposition time is out of printer profile bounds.",
+   "data": {
+    "fields": [
+     "exposure_time"
+    ],
+    "values": {
+     "min_exposure_time": 0,
+     "max_exposure_time": 100,
+     "exposure_time": 500
+    }
+   }
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "EXPOSURE_TIME_OUT_OF_RANGE",
+  "data": {
+   "fields": [
+    "exposure_time"
+   ],
+   "values": {
+    "min_exposure_time": 0,
+    "max_exposure_time": 100,
+    "exposure_time": 500
+   }
+  }
+ }
+},
+{
+ "id": "engine-out-of-bounds",
+ "feature": "引擎",
+ "item": "模型超出列印範圍",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "box_130mm",
+  "config": {
+   "supports_enable": false,
+   "display_width": 120,
+   "display_height": 68
+  }
+ },
+ "status": "done",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_OUT_OF_BOUNDS",
+  "data": {}
+ }
+},
+{
+ "id": "engine-pad-failed",
+ "feature": "引擎",
+ "item": "無法產生支撐底座",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "sphere",
+  "config": {
+   "supports_enable": false,
+   "pad_enable": true,
+   "support_object_elevation": 0
+  }
+ },
+ "status": "done",
+ "current": {
+  "prusa": {
+   "http": 200,
+   "success": false,
+   "code": "PAD_GENERATION_FAILED",
+   "message": "No pad can be generated for this model with the current configuration",
+   "data": {}
+  },
+  "kuroshio": {
+   "http": 200,
+   "success": true,
+   "code": null,
+   "message": "",
+   "data": {
+    "status": "completed"
+   }
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": false,
+  "code": "PAD_GENERATION_FAILED",
+  "data": {}
+ }
+},
+{
+ "id": "slice-ok",
+ "feature": "引擎",
+ "item": "正常模型",
+ "kind": "control",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "slice",
+  "model": "sphere",
+  "config": {
+   "supports_enable": false,
+   "display_width": 120,
+   "display_height": 68
+  }
+ },
+ "status": "baseline",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed"
+  }
+ }
+}
+]}
