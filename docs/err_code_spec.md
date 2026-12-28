@@ -125,7 +125,7 @@ hand-maintained prose and is left untouched by --write. -->
 錯誤：
 
 - JOB_NOT_FOUND
-- MODEL_NOT_FOUND // source 檔案不存在
+- MODEL_NOT_FOUND // source 檔案不存在，或 source_file 指向該 job 的 output/、input/ 之外
 - INTERNAL_ERROR
 
 ---

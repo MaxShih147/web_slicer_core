@@ -19,6 +19,7 @@ from typing import Dict, Optional, Sequence
 from . import profiling
 from .config import JOBS_DIR, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
 from .engine_job_queue import get_engine_job_queue, serialized_engine_job
+from .errors import job_not_found
 from .power_throttling import disable_for_child
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
 from .preview_scale import preview_scale_for
@@ -236,8 +237,24 @@ def create_job_id() -> str:
 
 
 
+# A job id is a server generated token (see create_job_id), never something a
+# caller invents, so anything outside this alphabet is a probe rather than a
+# typo. The characters that matter are the ones missing: dot, slash and
+# BACKSLASH. Backslash is not a URL path separator, so "..%5Csecret" survives
+# routing as a single path segment - and then Windows treats it as a directory
+# separator, turning JOBS_DIR / job_id into a path outside the job store.
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
 def get_job_dir(job_id: str) -> Path:
-    """Get the directory for a job."""
+    """Get the directory for a job.
+
+    Every path into the job store is built here, so this is where a malformed
+    id is stopped: it raises JOB_NOT_FOUND. fullmatch, because "$" alone lets a
+    trailing newline through.
+    """
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise job_not_found(job_id)
     return JOBS_DIR / job_id
 
 
@@ -247,8 +264,23 @@ def get_job_status_file(job_id: str) -> Path:
 
 
 def job_exists(job_id: str) -> bool:
-    """Check if a job exists."""
-    return get_job_dir(job_id).exists()
+    """Check if a job exists. A malformed id is simply an unknown job."""
+    return JOB_ID_RE.fullmatch(job_id) is not None and get_job_dir(job_id).exists()
+
+
+def find_job_file(job_id: str, name: str) -> Optional[Path]:
+    """Find a file a request named in a job's output/ or input/, output first.
+
+    None when there is no such file or the name leads out of that folder. The
+    comparison is on the text of the path, before anything touches the disk:
+    a UNC name must not make Windows contact the server it points at.
+    """
+    for folder in ("output", "input"):
+        base = os.path.abspath(get_job_dir(job_id) / folder)
+        path = Path(os.path.abspath(os.path.join(base, name)))
+        if path.is_relative_to(base) and path.is_file():
+            return path
+    return None
 
 
 def read_job_status(job_id: str) -> dict:
@@ -359,14 +391,6 @@ def interrupt_unfinished_jobs() -> int:
 # A job's last use is the newer of its folder's and its status.json's mtime.
 # Requests refresh the folder's (job_usage.JobUsageMiddleware); api_v2 drives
 # the removal because it owns the table of pending jobs.
-
-# A job id is a server generated token (see create_job_id), never something a
-# caller invents, so anything outside this alphabet is a probe rather than a
-# typo. The characters that matter are the ones missing: dot, slash and
-# BACKSLASH. Backslash is not a URL path separator, so "..%5Csecret" survives
-# routing as a single path segment - and then Windows treats it as a directory
-# separator, turning JOBS_DIR / job_id into a path outside the job store.
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _TOUCH_INTERVAL_SEC = 600.0
 _TRASH_PREFIX = ".trash-"  # "." is not a job-id character

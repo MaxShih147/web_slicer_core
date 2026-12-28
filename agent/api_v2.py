@@ -55,10 +55,10 @@ from .errors import (
 )
 from . import profiling
 from .jobs import (
-    JOB_ID_RE,
     create_job,
     create_job_id,
     delete_trash,
+    find_job_file,
     get_drain_holes_path,
     get_hollow_mesh_path,
     get_input_model_path,
@@ -245,13 +245,6 @@ _prz_sessions: Dict[str, Tuple["PrzFile", float]] = {}
 # ============================================================================
 # Helpers
 # ============================================================================
-
-def _require_safe_job_id(job_id: str) -> str:
-    """Reject a job id that could reach outside the job store."""
-    if not JOB_ID_RE.fullmatch(job_id):
-        raise job_not_found(job_id)
-    return job_id
-
 
 def _require_pending(job_id: str) -> dict:
     """Return pending job dict, or raise JOB_NOT_FOUND / JOB_ALREADY_EXECUTED."""
@@ -1061,11 +1054,8 @@ async def use_model_from_job(job_id: str, source_job_id: str, source_file: str =
         raise job_not_found(job_id)
     _touch_pending(job_id)
 
-    source_dir = get_job_dir(source_job_id)
-    source_path = source_dir / "output" / source_file
-    if not source_path.exists():
-        source_path = source_dir / "input" / source_file
-    if not source_path.exists():
+    source_path = find_job_file(source_job_id, source_file)
+    if source_path is None:
         raise model_not_found(f"Source file '{source_file}' not found in job {source_job_id}")
 
     try:
@@ -1277,8 +1267,6 @@ async def get_support_points(job_id: str):
     and all. Re-encoding here would risk moving a float in the last digit and
     silently breaking the round trip.
     """
-    _require_safe_job_id(job_id)
-
     if not job_exists(job_id):
         raise job_not_found(job_id)
 
