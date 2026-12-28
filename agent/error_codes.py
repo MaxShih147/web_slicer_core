@@ -172,7 +172,21 @@ _MESH: Tuple[ErrorCodeSpec, ...] = (
         # 2026-09-17：err_code_spec.md 原表沒有這一列（見 proposal.md 的漂移說明），
         # note 依 errors.py:boolean_invalid_mesh() 的訊息與其在 boolean 流程中的
         # 前置檢查角色改寫，非逐字抄錄。
-        note="Boolean 運算前偵測到模型網格本身含幾何錯誤（如 non-manifold），無法處理",
+        note="Boolean 運算前偵測到主模型（mesh_a）的網格含幾何錯誤（如 non-manifold），無法處理",
+    ),
+    ErrorCodeSpec(
+        code="BOOLEAN_TOOL_MESH_INVALID",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="Boolean 運算前偵測到第二個模型（mesh_b，例如文字或加強桿）的網格含幾何錯誤，主模型正常",
+    ),
+    ErrorCodeSpec(
+        code="BOOLEAN_EMPTY_RESULT",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="Boolean 運算完成，但結果沒有剩餘任何面",
     ),
     ErrorCodeSpec(
         code="NO_DRAIN_HOLES",
@@ -193,7 +207,42 @@ _MESH: Tuple[ErrorCodeSpec, ...] = (
         http_status=422,
         retryable=False,
         owner="python",
-        note="切片引擎無法產生 hollow interior mesh（幾何太薄、太複雜等）",
+        note="切片引擎無法產生 hollow interior mesh，且原因不是模型太薄或不封閉",
+    ),
+    ErrorCodeSpec(
+        code="HOLLOW_MODEL_TOO_THIN",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="模型封閉，但在目前壁厚下內部沒有空間可以挖空",
+    ),
+    ErrorCodeSpec(
+        code="HOLLOW_INVALID_MESH",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="模型不封閉（有破洞），引擎無法挖空",
+    ),
+    ErrorCodeSpec(
+        code="BASE_BOUNDARY_NOT_FOUND",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="模型沒有開口，找不到底座邊界",
+    ),
+    ErrorCodeSpec(
+        code="BASE_BOUNDARY_LOST_AFTER_ORIENT",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="模型轉正並合併頂點後，開口太小而消失",
+    ),
+    ErrorCodeSpec(
+        code="BASE_GENERATION_FAILED",
+        http_status=422,
+        retryable=False,
+        owner="python",
+        note="底座的平滑或生成失敗，且原因已知（例如邊界是空的、邊界點數不同）",
     ),
 )
 

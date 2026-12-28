@@ -28,6 +28,7 @@ import numpy as np
 import trimesh
 
 from .engine_job_queue import serialized_engine_job
+from .errors import ProcessingError
 from .jobs import get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
 from .sla_operations import (
@@ -37,6 +38,7 @@ from .sla_operations import (
     generate_drain_holes,
     generate_hex_grid,
     generate_hollow,
+    hollow_failure_code,
     load_trimesh,
 )
 
@@ -841,6 +843,8 @@ def _complete_as_no_hollow(
         "description": "Complete",
     }
     status_data["has_ortho_result"] = True
+    # Not an error: the job completed, but the model was left solid (design D5).
+    status_data["ortho_outcome"] = "ORTHO_HOLLOW_SKIPPED"
     status_data["output_path"] = str(ortho_result_path)
     status_file = get_job_dir(job_id) / "status.json"
     with open(status_file, "w") as f:
@@ -1037,10 +1041,10 @@ async def run_ortho_pipeline(
         )
         result = await generate_hollow(job_dir, config, input_file=input_path)
         if not result.success:
-            exc = RuntimeError(f"Hollow interior mesh could not be generated: {result.error}")
-            exc.__cause__ = None
-            exc._api_error_code = "HOLLOW_GENERATION_FAILED"
-            raise exc
+            raise ProcessingError(
+                hollow_failure_code(input_path, config, result.error),
+                f"Hollow interior mesh could not be generated: {result.error}",
+            )
 
         hollow_mesh = load_trimesh(result.hollow_mesh_path)
 
@@ -1317,7 +1321,9 @@ async def run_ortho_pipeline(
             layout=grid_layout,
         )
         if hex_mesh is None:
-            raise RuntimeError("Step 4: Hex grid generation failed - no cells built")
+            raise ProcessingError(
+                "NO_HEX_GRID_CELLS", "Step 4: Hex grid generation failed - no cells built"
+            )
 
         # ===== Step 5: Generate drain holes =====
         _update_progress(job_id, 5, total_steps, "Generating drain holes...", status_data)
@@ -1404,7 +1410,7 @@ async def run_ortho_pipeline(
         # The hollow step is the only one that runs the engine; the agent kills
         # it past its limit (generate_hollow) and that is a timeout, not a crash.
         status_data["error_code"] = (
-            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else getattr(e, "_api_error_code", None)
+            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else (e.code if isinstance(e, ProcessingError) else None)
         )
         status_file = get_job_dir(job_id) / "status.json"
         with open(status_file, "w") as f:

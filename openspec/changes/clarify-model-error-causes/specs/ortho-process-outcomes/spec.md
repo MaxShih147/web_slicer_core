@@ -59,7 +59,7 @@
 
 ### Requirement: 檔案損毀須附原因
 
-模型檔案無法讀取而回傳 `INVALID_MODEL` 時，若原因已知，`data.reason` SHALL 為 `BAD_HEADER`、`TRUNCATED` 或 `EMPTY` 之一。原因不明時 MUST 省略該欄位。
+上傳檢查或模型分類因檔案無法讀取而回傳 `INVALID_MODEL` 時，若原因已知，`data.reason` SHALL 為 `BAD_HEADER`、`TRUNCATED` 或 `EMPTY` 之一。原因不明時 MUST 省略該欄位。底座端點與引擎回報的 `INVALID_MODEL` 不帶此欄位。
 
 #### Scenario: 檔案不完整
 - **WHEN** 上傳的 STL 比檔頭宣告的長度短

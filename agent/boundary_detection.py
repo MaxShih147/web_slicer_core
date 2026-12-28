@@ -19,6 +19,8 @@ from typing import Union
 import numpy as np
 import trimesh
 
+from .errors import ProcessingError
+
 
 _PRE_WALL_DUMP_DIR = Path(os.environ.get("BASE_GEN_DEBUG_DUMP_DIR", "/tmp/dental_base_debug"))
 
@@ -713,11 +715,16 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
     """Load a mesh file (STL/OBJ/PLY) and return as Trimesh."""
     mesh = _fast_load_binary_stl(path)
     if mesh is None:
-        mesh = trimesh.load(str(path), force="mesh")
+        try:
+            mesh = trimesh.load(str(path), force="mesh")
+        except MemoryError:
+            raise
+        except Exception as exc:
+            raise ProcessingError("INVALID_MODEL", f"Failed to load the mesh: {exc}") from exc
     if not isinstance(mesh, trimesh.Trimesh):
-        raise ValueError(f"Failed to load as single mesh: {path}")
+        raise ProcessingError("INVALID_MODEL", "Failed to load as single mesh")
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
-        raise ValueError(f"Empty mesh: {path}")
+        raise ProcessingError("INVALID_MODEL", "Empty mesh")
     return mesh
 
 
@@ -897,6 +904,8 @@ def smooth_boundary_loop(
     """
     pts = points.copy().astype(np.float64)
     n = len(pts)
+    if n == 0:
+        raise ProcessingError("BASE_GENERATION_FAILED", "The boundary loop has no points")
     if n < 4:
         return pts
 
@@ -1008,7 +1017,9 @@ def _apply_boundary_core(
     smooth = np.array(smoothed_points, dtype=np.float64)
 
     if len(orig) != len(smooth):
-        raise ValueError(f"Point count mismatch: {len(orig)} vs {len(smooth)}")
+        raise ProcessingError(
+            "BASE_GENERATION_FAILED", f"Point count mismatch: {len(orig)} vs {len(smooth)}"
+        )
 
     # Match original points to mesh vertices by nearest distance
     from scipy.spatial import cKDTree
@@ -1206,7 +1217,7 @@ def generate_base(
     boundary_edges = extract_boundary_edges(mesh)
     loops = build_boundary_loops(mesh, boundary_edges)
     if not loops:
-        raise ValueError("No boundary loops found on mesh")
+        raise ProcessingError("BASE_BOUNDARY_NOT_FOUND", "No boundary loops found on mesh")
     loops.sort(key=lambda l: l.perimeter, reverse=True)
     _mark("boundary#1")
 
@@ -1281,7 +1292,9 @@ def generate_base(
     loops = build_boundary_loops(mesh, boundary_edges)
     print(f"[generate_base] loops: {len(loops)}, sizes: {[len(l.vertex_indices) for l in loops]}")
     if not loops:
-        raise ValueError("No boundary loops found after orientation")
+        raise ProcessingError(
+            "BASE_BOUNDARY_LOST_AFTER_ORIENT", "No boundary loops found after orientation"
+        )
     loops.sort(key=lambda l: l.perimeter, reverse=True)
     boundary = loops[0].points
     print(f"[generate_base] main loop: {len(boundary)} points, perimeter: {loops[0].perimeter:.2f}")

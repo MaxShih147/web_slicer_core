@@ -29,21 +29,21 @@
 
 ## 3. 登記錯誤碼
 
-- [ ] 3.1 在 `agent/error_codes.py` 與 `errors.py` 登記新錯誤碼：3 個 `BASE_*`、`HOLLOW_MODEL_TOO_THIN`、`HOLLOW_INVALID_MESH`、`BOOLEAN_TOOL_MESH_INVALID`、`BOOLEAN_EMPTY_RESULT`
-- [ ] 3.2 執行 `python -m agent.tools.error_codes --write`，再執行 `--check`
+- [x] 3.1 在 `agent/error_codes.py` 與 `errors.py` 登記新錯誤碼：3 個 `BASE_*`、`HOLLOW_MODEL_TOO_THIN`、`HOLLOW_INVALID_MESH`、`BOOLEAN_TOOL_MESH_INVALID`、`BOOLEAN_EMPTY_RESULT`
+- [x] 3.2 執行 `python -m agent.tools.error_codes --write`，再執行 `--check`
 
 ## 4. 逐項開發
 
 每一項都照這個順序：把案例改為 `done` → 確認測試失敗 → 修改程式 → 確認測試通過。
 
-- [ ] 4.1 底座生成的 4 項
+- [x] 4.1 底座生成的 4 項
 - [x] 4.2 支撐流程保留 4 個引擎錯誤碼（`INVALID_MODEL`、`MODEL_MESH_UNSLICEABLE`、`PAD_GENERATION_FAILED`、`EXPOSURE_TIME_OUT_OF_RANGE`），並更新 `test_support_classifier.py` 中的舊預期
-- [ ] 4.3 參數錯誤的 422 回應帶 `fields` 與 `values`。`CONFIG_VALIDATION_ERROR` 與 `VALIDATION_ERROR` 帶 `fields`
-- [ ] 4.4 布林運算區分主模型、第二個模型與空結果
-- [ ] 4.5 挖空區分太薄與破洞
-- [ ] 4.6 一鍵處理保留 `NO_HEX_GRID_CELLS` 與布林錯誤碼
-- [ ] 4.7 回報 `orthoOutcome` 與 `orientOutcome`
-- [ ] 4.8 `INVALID_MODEL` 附 `data.reason`
+- [x] 4.3 參數錯誤的 422 回應帶 `fields` 與 `values`。`CONFIG_VALIDATION_ERROR` 與 `VALIDATION_ERROR` 帶 `fields`
+- [x] 4.4 布林運算區分主模型、第二個模型與空結果
+- [x] 4.5 挖空區分太薄與破洞
+- [x] 4.6 一鍵處理保留 `NO_HEX_GRID_CELLS` 與布林錯誤碼
+- [x] 4.7 回報 `orthoOutcome` 與 `orientOutcome`
+- [x] 4.8 `INVALID_MODEL` 附 `data.reason`
 - [x] 4.9 匯出支撐點失敗時記錄錯誤碼
 - [x] 4.10 切片時寫出有效的 `bed_shape`，支撐流程不檢查（design D10）
 
@@ -51,8 +51,8 @@
 
 ## 5. 驗收
 
-- [ ] 5.1 確認 kuroshio 的 `add-missing-engine-error-codes` 進度：哪些錯誤碼已完成並合併。尚未開始時提醒 PM。已完成時重新編譯 Kuroshio，再進入 5.2
-- [ ] 5.2 分別以兩個引擎執行案例測試。Kuroshio 尚未補碼的項目維持 `baseline`，並在報告列出
-- [ ] 5.3 執行 `python -m pytest agent/tests -q`，與 1.1 相比沒有新的失敗
-- [ ] 5.4 產生「修改後」對照表，交給 PM 確認
-- [ ] 5.5 通知 DS-Online 同步 `docs/error_codes.json` 與新的真實回應
+- [x] 5.1 確認 kuroshio 的 `add-missing-engine-error-codes` 進度：哪些錯誤碼已完成並合併。尚未開始時提醒 PM。已完成時重新編譯 Kuroshio，再進入 5.2
+- [x] 5.2 分別以兩個引擎執行案例測試。Kuroshio 尚未補碼的項目維持 `baseline`，並在報告列出
+- [x] 5.3 執行 `python -m pytest agent/tests -q`，與 1.1 相比沒有新的失敗
+- [ ] 5.4 產生「修改後」對照表（`after/`，已產生），交給 PM 確認
+- [x] 5.5 通知 DS-Online 同步 `docs/error_codes.json` 與新的真實回應

@@ -120,6 +120,9 @@ def _check_elevation_too_low(p: dict, ctx: dict) -> Optional[Problem]:
         return None
     fullwidth = _head_fullwidth(p)
     if p["support_object_elevation"] < fullwidth:
+        # Rounded UP to 2 decimals, so the number shown is one that passes. The
+        # inner round() drops float noise (2.1999999999999997, 2.2000000000000002).
+        minimum = math.ceil(round(fullwidth * 100, 6)) / 100
         return Problem(
             code="SUPPORT_ELEVATION_TOO_LOW",
             fields=(
@@ -129,9 +132,12 @@ def _check_elevation_too_low(p: dict, ctx: dict) -> Optional[Problem]:
                 "support_head_width",
                 "support_head_penetration",
             ),
-            suggestion=f"support_object_elevation must be at least {fullwidth:.2f}mm "
+            suggestion=f"support_object_elevation must be at least {minimum:.2f}mm "
                        f"given the current head/pillar dimensions",
-            values={"min_support_object_elevation": fullwidth},
+            values={
+                "support_object_elevation": p["support_object_elevation"],
+                "min_support_object_elevation": minimum,
+            },
         )
     return None
 
@@ -150,7 +156,10 @@ def _check_pad_gap_conflict(p: dict, ctx: dict) -> Optional[Problem]:
             code="SUPPORT_PAD_GAP_CONFLICT",
             fields=("support_base_safety_distance", "pad_object_gap"),
             suggestion="pad_object_gap must not exceed the effective support_base_safety_distance",
-            values={"effective_support_base_safety_distance": effective_safety},
+            values={
+                "effective_support_base_safety_distance": effective_safety,
+                "pad_object_gap": p["pad_object_gap"],
+            },
         )
     return None
 
@@ -162,7 +171,7 @@ def _check_pad_config_invalid(p: dict, ctx: dict) -> Optional[Problem]:
             code="PAD_CONFIG_INVALID",
             fields=("pad_brim_size",),
             suggestion=f"pad_brim_size must be at least {_MIN_BRIM_SIZE_MM}mm",
-            values={"min_pad_brim_size": _MIN_BRIM_SIZE_MM},
+            values={"pad_brim_size": brim, "min_pad_brim_size": _MIN_BRIM_SIZE_MM},
         )
     thickness = p["pad_wall_thickness"]
     slope_rad = math.radians(p["pad_wall_slope"])
@@ -177,7 +186,7 @@ def _check_pad_config_invalid(p: dict, ctx: dict) -> Optional[Problem]:
             fields=("pad_wall_slope", "pad_wall_thickness", "pad_brim_size"),
             suggestion=f"pad_wall_slope must be at least {min_slope}° "
                        f"given the current pad_wall_thickness and pad_brim_size",
-            values={"min_pad_wall_slope": min_slope},
+            values={"pad_wall_slope": p["pad_wall_slope"], "min_pad_wall_slope": min_slope},
         )
     return None
 
@@ -216,6 +225,7 @@ def _check_exposure_time_out_of_range(p: dict, ctx: dict) -> Optional[Problem]:
             suggestion=f"exposure_time must be between {bounds['min_exposure_time']} "
                        f"and {bounds['max_exposure_time']} for this printer profile",
             values={
+                "exposure_time": exposure,
                 "min_exposure_time": bounds["min_exposure_time"],
                 "max_exposure_time": bounds["max_exposure_time"],
             },
@@ -228,6 +238,7 @@ def _check_exposure_time_out_of_range(p: dict, ctx: dict) -> Optional[Problem]:
             suggestion=f"initial_exposure_time must be between {bounds['min_initial_exposure_time']} "
                        f"and {bounds['max_initial_exposure_time']} for this printer profile",
             values={
+                "initial_exposure_time": initial,
                 "min_initial_exposure_time": bounds["min_initial_exposure_time"],
                 "max_initial_exposure_time": bounds["max_initial_exposure_time"],
             },

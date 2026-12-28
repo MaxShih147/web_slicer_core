@@ -29,6 +29,7 @@ import struct
 
 from .config import SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
+from .errors import ProcessingError
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
 from .preview_scale import preview_scale_for
 from .support_classifier import FALLBACK_CODE, SupportClassification, classify_support_result
@@ -933,6 +934,27 @@ async def generate_hollow(
     )
 
 
+def hollow_failure_code(input_file: Path, config: SLAConfig, error: Optional[str]) -> str:
+    """Why generate_hollow() failed on *input_file*, as an error code.
+
+    Call it only after a failure. Both engines answer "interior mesh is empty"
+    for a model with a hole as well as for one that is too thin, so the mesh is
+    checked first. A wall thickness of 0 is a bad setting, not a thin model
+    (design D4).
+    """
+    if config.hollowing_min_thickness <= 0:
+        return "HOLLOW_GENERATION_FAILED"
+    try:
+        closed = load_trimesh(input_file).is_watertight
+    except Exception:
+        return "HOLLOW_GENERATION_FAILED"
+    if not closed:
+        return "HOLLOW_INVALID_MESH"
+    if "interior mesh is empty" in (error or ""):
+        return "HOLLOW_MODEL_TOO_THIN"
+    return "HOLLOW_GENERATION_FAILED"
+
+
 # =============================================================================
 # STL Mesh Utilities
 # =============================================================================
@@ -1248,7 +1270,7 @@ def boolean_meshes(
     """
     Perform boolean operation on two trimesh objects in memory.
 
-    Returns the result trimesh. Raises RuntimeError on failure.
+    Returns the result trimesh. Raises ProcessingError (a RuntimeError) on failure.
     """
     import manifold3d
     import numpy as np
@@ -1282,8 +1304,11 @@ def boolean_meshes(
                 _trimesh.repair.fix_winding(mesh)
                 _trimesh.repair.fix_normals(mesh)
                 mesh.merge_vertices()
-        man_a = trimesh_to_manifold(mesh_a)
-        man_b = trimesh_to_manifold(mesh_b)
+        try:
+            man_a = trimesh_to_manifold(mesh_a)
+            man_b = trimesh_to_manifold(mesh_b)
+        except Exception as exc:
+            raise ProcessingError("BOOLEAN_FAILED", f"Boolean operation failed: {exc}") from exc
 
     if operation == BooleanOperation.UNION:
         result_man = man_a + man_b
@@ -1296,7 +1321,7 @@ def boolean_meshes(
 
     result = manifold_to_trimesh(result_man)
     if result is None or (hasattr(result, 'is_empty') and result.is_empty):
-        raise RuntimeError("Boolean operation resulted in empty mesh")
+        raise ProcessingError("BOOLEAN_EMPTY_RESULT", "Boolean operation resulted in empty mesh")
 
     logger.info(f"  Result: {len(result.faces)} faces, watertight={result.is_watertight}")
     return result
@@ -2568,7 +2593,7 @@ def boolean_operation(
             _stage = "retrying mesh_b conversion"
             man_b = trimesh_to_manifold(mesh_b)
             if not _is_valid_manifold(man_b):
-                return False, "mesh_b repair failed: still invalid after repair", "BOOLEAN_INVALID_MESH"
+                return False, "mesh_b repair failed: still invalid after repair", "BOOLEAN_TOOL_MESH_INVALID"
 
         # --- Defensive union pre-check ---
         # Guards against any future code path that could reach here with an invalid Manifold.
@@ -2576,7 +2601,7 @@ def boolean_operation(
         if not _is_valid_manifold(man_a):
             return False, "union pre-check: mesh_a is invalid", "BOOLEAN_INVALID_MESH"
         if not _is_valid_manifold(man_b):
-            return False, "union pre-check: mesh_b is invalid", "BOOLEAN_INVALID_MESH"
+            return False, "union pre-check: mesh_b is invalid", "BOOLEAN_TOOL_MESH_INVALID"
 
         # --- Union ---
         if operation == BooleanOperation.UNION:
@@ -2599,7 +2624,7 @@ def boolean_operation(
 
         _stage = "checking result"
         if len(result_faces) == 0:
-            return False, "Boolean operation resulted in empty mesh", None
+            return False, "Boolean operation resulted in empty mesh", "BOOLEAN_EMPTY_RESULT"
 
         _log.info(f"  Result: {len(result_faces)} faces, {len(result_verts)} vertices")
 

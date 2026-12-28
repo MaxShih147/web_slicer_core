@@ -1320,6 +1320,7 @@ def compute_auto_orientation_surg_guide_detail(vertices: np.ndarray,
         "rotation_rad": [rx, ry, rz],     # radians, apply with Euler order 'ZYX'
         "decision_faces": [int, ...],      # chosen drill end-face patch triangles
         "step_faces": [int, ...],          # internal step faces (tiebreak only)
+        "found": bool,                     # False: no drill axis, rotation is a plain 0
     }
     Triangle indices are into the input ``faces`` array.
     """
@@ -1334,13 +1335,14 @@ def compute_auto_orientation_surg_guide_detail(vertices: np.ndarray,
     concave = (detect_concave_faces(r.mesh, r.cylinders)
                if with_concave and r.mesh is not None else [])
     if not r.found:
-        return {"rotation_rad": [0.0, 0.0, 0.0], "decision_faces": [],
+        return {"found": False, "rotation_rad": [0.0, 0.0, 0.0], "decision_faces": [],
                 "step_faces": [], "candidate_faces": [], "concave_faces": concave,
                 "cylinders": r.cylinders}
 
     # drill direction aligned to -Z (entrance facing down)
     out = _normal_to_euler_xyz_align_to_minus_z(r.dir)
     return {
+        "found": True,
         "rotation_rad": [float(out[0]), float(out[1]), float(out[2])],
         "decision_faces": [int(x) for x in r.decision_faces],
         "step_faces": [int(x) for x in r.step_faces],

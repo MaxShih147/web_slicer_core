@@ -11,7 +11,7 @@
   "flow": "generate_base",
   "model": "empty"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -36,7 +36,7 @@
   "flow": "detect_boundary",
   "model": "empty"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -61,7 +61,7 @@
   "flow": "generate_base",
   "model": "closed_box"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -87,7 +87,7 @@
   "model": "cracked_box",
   "skip_orient": "true"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -116,7 +116,7 @@
    }
   ]
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -165,7 +165,7 @@
    ]
   ]
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 500,
   "success": false,
@@ -287,7 +287,7 @@
   }
  },
  "note": "錯誤碼不變，只改前端文字",
- "status": "baseline",
+ "status": "done",
  "current": {
   "prusa": {
    "http": 200,
@@ -325,7 +325,7 @@
   "flow": "ortho",
   "model": "box_3mm"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": false,
@@ -354,7 +354,7 @@
   "flow": "ortho",
   "model": "base_open"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": false,
@@ -384,7 +384,7 @@
   "model": "base",
   "stub": "no_hex_cells"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": false,
@@ -416,7 +416,7 @@
    "hex_wall_thickness": 200
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": false,
@@ -442,7 +442,7 @@
   "flow": "auto_orient",
   "model": "closed_box"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": true,
@@ -484,7 +484,7 @@
   "flow": "ortho",
   "model": "base_narrow"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 200,
   "success": true,
@@ -668,7 +668,7 @@
    "support_object_elevation": 0.5
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -712,7 +712,7 @@
    "pad_object_gap": 3
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -752,7 +752,7 @@
    "pad_wall_slope": 50
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -792,7 +792,7 @@
    "support_head_front_diameter": 1.5
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -827,7 +827,7 @@
    "support_head_penetration": 2
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -966,7 +966,7 @@
    "shrinkage_compensation_x": 0
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -979,7 +979,11 @@
   "success": false,
   "code": "SHRINKAGE_COMPENSATION_INVALID",
   "message": "shrinkage compensation of exactly 0% makes the object transform singular; use a nonzero value or disable shrinkage_compensation",
-  "data": {}
+  "data": {
+   "fields": [
+    "shrinkage_compensation_x"
+   ]
+  }
  }
 },
 {
@@ -1193,7 +1197,7 @@
   "operation": "union"
  },
  "note": "錯誤碼不變，只在模型破損時使用",
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1220,7 +1224,7 @@
   "b": "three_faces_one_edge",
   "operation": "union"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1247,7 +1251,7 @@
   "b": "box_30mm_around",
   "operation": "difference"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1276,7 +1280,7 @@
   "stub": "boolean_fails"
  },
  "note": "錯誤碼不變，只改前端文字",
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1330,7 +1334,7 @@
   "flow": "support",
   "model": "truncated"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1358,7 +1362,7 @@
   "flow": "support",
   "model": "empty"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1386,7 +1390,7 @@
   "flow": "support",
   "model": "not_stl"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1418,7 +1422,7 @@
    "pad_wall_slope": 10
   }
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 422,
   "success": false,
@@ -1449,7 +1453,7 @@
   "model": "sphere",
   "target_type": "no_such_type"
  },
- "status": "baseline",
+ "status": "done",
  "current": {
   "http": 400,
   "success": false,

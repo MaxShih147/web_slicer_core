@@ -1034,7 +1034,7 @@ async def run_hollow_generation(job_id: str, config: Optional[SLAConfig] = None)
 
     Uses the sla_operations API for clean implementation.
     """
-    from .sla_operations import generate_hollow
+    from .sla_operations import generate_hollow, hollow_failure_code
 
     job_dir = get_job_dir(job_id)
     write_job_status(job_id, JobStatus.PROCESSING)
@@ -1054,7 +1054,14 @@ async def run_hollow_generation(job_id: str, config: Optional[SLAConfig] = None)
                 has_hollow_mesh=True,
             )
         else:
-            write_job_status(job_id, JobStatus.FAILED, error=result.error)
+            write_job_status(
+                job_id,
+                JobStatus.FAILED,
+                error=result.error,
+                error_code=hollow_failure_code(
+                    job_dir / "input" / "model.stl", config, result.error
+                ),
+            )
 
     except EngineTimeoutError as e:
         write_job_status(
