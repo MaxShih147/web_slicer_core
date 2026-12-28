@@ -159,8 +159,9 @@ def test_u_arch_pipeline_loads_once_and_keeps_model_when_not_hollowable(tmp_path
     assert status["status"] == "completed"
     assert status.get("has_ortho_result") is True
 
-    result_path = job_dir / "output" / "ortho_result.stl"
-    assert result_path.read_bytes() == (job_dir / "input" / "model_clean.stl").read_bytes()
+    # The model as cleaned, kept as the two tables (ortho-indexed-result).
+    result_path = job_dir / "output" / "ortho_result.imesh"
+    assert result_path.read_bytes() == (job_dir / "input" / "model_clean.imesh").read_bytes()
 
 
 def test_ortho_pipeline_loads_cleaned_mesh_exactly_once():
@@ -171,7 +172,9 @@ def test_ortho_pipeline_loads_cleaned_mesh_exactly_once():
     src = Path(__file__).resolve().parents[1] / "ortho_pipeline.py"
     text = src.read_text(encoding="utf-8")
 
-    assert text.count("load_trimesh(input_path)") == 1
+    # Read from the tables the pre-clean keeps beside it (ortho-indexed-result).
+    assert text.count("load_trimesh(input_path)") == 0
+    assert text.count("load_trimesh(backend_copy(input_path))") == 1
 
     assert re.search(
         r"_is_u_arch_from_low_sections\(\s*input_mesh\s*\)", text

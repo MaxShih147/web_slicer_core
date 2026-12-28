@@ -28,6 +28,11 @@ class APIError(Exception):
         self.trace_id = secrets.token_hex(6)  # 12-char hex
         super().__init__(message)
 
+    def __reduce__(self):
+        # Raised in a compute process and re-raised in the agent (compute_process):
+        # the default pickling would call APIError(message) and fail.
+        return (APIError, (self.code, self.message, self.http_status, self.retryable, self.details))
+
     def to_response(self, headers: dict = None) -> JSONResponse:
         data = {
             "retryable": self.retryable,
@@ -101,6 +106,10 @@ def job_failed(error: str = None) -> APIError:
 
 def job_timeout(error: str = None) -> APIError:
     return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
+
+
+def job_cancelled(error: str = None) -> APIError:
+    return APIError("JOB_CANCELLED", error or "The job was cancelled", 409, retryable=True)
 
 
 def job_interrupted(error: str = None) -> APIError:

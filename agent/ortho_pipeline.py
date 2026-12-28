@@ -17,9 +17,11 @@ This eliminates 15+ HTTP round-trips and ~43MB of transfer, replacing them
 with a single upload (~2MB) and download (~3.7MB).
 """
 
+import asyncio
 import json
 import logging
 import math
+import os
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -27,6 +29,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import trimesh
 
+from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
 from .jobs import get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
@@ -38,7 +41,10 @@ from .sla_operations import (
     generate_hex_grid,
     generate_hollow,
     load_trimesh,
+    time_limit,
 )
+from .config import engines_read_tables
+from .stl_io import INDEXED_SUFFIX, backend_copy, write_indexed_mesh
 
 logger = logging.getLogger(__name__)
 
@@ -672,9 +678,13 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
 
-    mesh = trimesh.load(str(in_path))
-    if isinstance(mesh, trimesh.Scene):
-        mesh = trimesh.util.concatenate(mesh.dump())
+    source = backend_copy(in_path)
+    if source == Path(in_path):
+        mesh = trimesh.load(str(in_path))
+        if isinstance(mesh, trimesh.Scene):
+            mesh = trimesh.util.concatenate(mesh.dump())
+    else:
+        mesh = load_trimesh(source)
 
     stats = {"zero_area_dropped": 0, "merged_verts": 0, "boundary_welded": 0}
 
@@ -726,8 +736,27 @@ def clean_input_for_manifold(in_path: Path, out_path: Path, weld_tol: float = 0.
             mesh.remove_unreferenced_vertices()
             stats["boundary_welded"] = welded
 
-    mesh.export(str(out_path))
+    # The STL is the engine's; one that reads the tables below needs none.
+    if engines_read_tables():
+        Path(out_path).unlink(missing_ok=True)
+    else:
+        mesh.export(str(out_path))
+    # The same mesh as the two tables, for this pipeline's own later steps:
+    # reading the STL back welds every corner again (6 s on a 5M scan), the
+    # tables need only their vertices checked.
+    write_indexed_mesh(Path(out_path).with_suffix(INDEXED_SUFFIX), mesh.vertices, mesh.faces)
     return stats
+
+
+def _write_ortho_result(output_dir: Path, mesh: "trimesh.Trimesh") -> Path:
+    """Write the pipeline's result as the two tables.
+
+    The page reads them as they are; an STL made it weld every corner again.
+    A page that asks for the STL gets one made then (main.get_ortho_result).
+    """
+    path = output_dir / f"ortho_result{INDEXED_SUFFIX}"
+    write_indexed_mesh(path, mesh.vertices, mesh.faces)
+    return path
 
 
 def _cleanup_hollow_intermediates(job_dir: Path, output_dir: Path, job_id: str) -> None:
@@ -828,11 +857,13 @@ def _complete_as_no_hollow(
     total_steps: int,
     reason: str = "",
 ) -> None:
-    """Copy input as ortho_result.stl and write completed status (no-hollow path)."""
+    """Copy the cleaned input as the result and write completed status (no-hollow path)."""
     if reason:
         logger.info(f"[ortho_pipeline:{job_id}] {reason}; outputting cleaned input mesh.")
-    ortho_result_path = output_dir / "ortho_result.stl"
-    shutil.copyfile(str(input_path), str(ortho_result_path))
+    # Its tables when the pre-clean kept them (it always does), else the STL.
+    source = backend_copy(input_path)
+    ortho_result_path = output_dir / f"ortho_result{source.suffix}"
+    shutil.copyfile(str(source), str(ortho_result_path))
     _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
     status_data["status"] = "completed"
     status_data["ortho_progress"] = {
@@ -941,8 +972,7 @@ async def _run_u_arch_rib_path(
 
     _update_progress(job_id, 10, total_steps, "Computing final difference...", status_data)
     result_mesh = boolean_meshes(input_mesh, rib_cut.cut, BooleanOperation.DIFFERENCE)
-    ortho_result_path = output_dir / "ortho_result.stl"
-    result_mesh.export(str(ortho_result_path))
+    ortho_result_path = _write_ortho_result(output_dir, result_mesh)
     _cleanup_hollow_intermediates(job_dir, output_dir, job_id)
 
     status_data["status"] = "completed"
@@ -958,8 +988,70 @@ async def _run_u_arch_rib_path(
     logger.info(f"[ortho_pipeline:{job_id}] Pipeline completed (U-arch ribs)")
 
 
+# The whole pipeline runs in a process of its own (see compute_process), so the
+# agent keeps answering while it runs and a pipeline that never ends can be
+# killed. The limit is the hollow step's own 120 s plus 120 s for steps 2-10
+# (longest measured 19.9 s x 2.5 slow machine x 2 margin, floor 120 s).
+ORTHO_PIPELINE_TIMEOUT_SEC = 240
+
+
+def _ortho_pipeline_in_process(job_id: str, params: dict) -> None:
+    """Entry point of the compute process."""
+    import asyncio
+
+    asyncio.run(_run_ortho_pipeline_steps(job_id, **params))
+
+
+def _keep_result_in_model_store(job_id: str) -> None:
+    """Put the finished result in the model store and say so in the status
+    (model-store): the page then names it in later jobs, no upload. Best
+    effort - without the key the page uploads the model as it always did."""
+    from . import model_store
+
+    job_dir = get_job_dir(job_id)
+    result = job_dir / "output" / f"ortho_result{INDEXED_SUFFIX}"
+    status_file = job_dir / "status.json"
+    try:
+        status_data = json.loads(status_file.read_text())
+        if status_data.get("status") != "completed" or not result.is_file():
+            return
+        status_data["ortho_result_model"] = model_store.adopt_file(result)
+        tmp = status_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status_data))
+        os.replace(tmp, status_file)
+    except Exception:
+        logger.warning(f"[ortho_pipeline:{job_id}] result not kept in the model store", exc_info=True)
+
+
 @serialized_engine_job
-async def run_ortho_pipeline(
+async def run_ortho_pipeline(job_id: str, **params):
+    """Run the ortho pipeline for ``job_id`` in a process of its own.
+
+    Takes the keyword arguments of ``_run_ortho_pipeline_steps``. The steps
+    write the job's status themselves; this only reports what they cannot:
+    the process was killed at its time limit, or died.
+    """
+    try:
+        await run_in_process(
+            _ortho_pipeline_in_process, job_id, params,
+            timeout_sec=time_limit(ORTHO_PIPELINE_TIMEOUT_SEC),
+        )
+        await asyncio.to_thread(_keep_result_in_model_store, job_id)
+    except Exception as e:
+        logger.exception(f"[ortho_pipeline:{job_id}] Pipeline process failed")
+        status_file = get_job_dir(job_id) / "status.json"
+        try:
+            status_data = json.loads(status_file.read_text())
+        except (OSError, ValueError):
+            status_data = {}
+        status_data["status"] = "failed"
+        status_data["error"] = str(e)
+        status_data["error_code"] = "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else None
+        with open(status_file, "w") as f:
+            json.dump(status_data, f)
+
+
+async def _run_ortho_pipeline_steps(
     job_id: str,
     hollowing_min_thickness: float = 3.0,
     hollowing_quality: float = 0.5,
@@ -997,6 +1089,11 @@ async def run_ortho_pipeline(
     status_data: dict = {}
 
     try:
+        # Say "processing" before the pre-clean: on a 5M scan it takes ~19 s, and
+        # until the agent stayed responsive nobody could see the job still said
+        # "pending" (which the page shows as waiting in the queue).
+        _update_progress(job_id, 1, total_steps, "Preparing model...", status_data)
+
         # ===== Pre-clean input for manifold3d =====
         # Repairs legacy base-gen output where the bottom face and wall ring
         # didn't share vertices. No-op on healthy meshes.
@@ -1007,7 +1104,9 @@ async def run_ortho_pipeline(
 
         # ===== Load cleaned input once, reused for U-arch classification and =====
         # ===== Step 3/6/10 below (see openspec Task 2: cleaned mesh reuse)   =====
-        input_mesh = load_trimesh(input_path)
+        # From the tables the pre-clean kept beside the STL: the same arrays,
+        # without welding every corner of the STL again.
+        input_mesh = load_trimesh(backend_copy(input_path))
 
         # ===== Pre-hollow model type classification =====
         # A U-arch base is too narrow for hex cells: it gets ribs instead
@@ -1377,8 +1476,7 @@ async def run_ortho_pipeline(
         logger.info(f"[ortho_pipeline:{job_id}] Step 10: Final boolean difference")
 
         result_mesh = boolean_meshes(input_mesh, step9_mesh, BooleanOperation.DIFFERENCE)
-        ortho_result_path = output_dir / "ortho_result.stl"
-        result_mesh.export(str(ortho_result_path))
+        _write_ortho_result(output_dir, result_mesh)
 
         # ===== Cleanup engine intermediate outputs =====
         _cleanup_hollow_intermediates(job_dir, output_dir, job_id)

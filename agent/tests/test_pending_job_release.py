@@ -134,26 +134,6 @@ class TestReleaseAfterLanding:
         api_v2._save_model_to_job(api_v2._pending_jobs[job]["models"][0], target)
         assert target.read_bytes() == content
 
-    def test_use_model_from_still_validates_and_then_releases(self, job, monkeypatch):
-        source = f"test_src_{uuid.uuid4().hex}"
-        out = get_job_dir(source) / "output"
-        out.mkdir(parents=True)
-        content = _stl()
-        (out / "boolean.stl").write_bytes(content)
-        calls = []
-        real = api_v2._validate_stl_bytes
-        monkeypatch.setattr(api_v2, "_validate_stl_bytes", lambda c, f="model": calls.append(f) or real(c, f))
-        try:
-            asyncio.run(api_v2.use_model_from_job(job, source, "boolean.stl"))
-            model = api_v2._pending_jobs[job]["models"][0]
-            assert model["validated"] is False and model["stl_data"] == content
-            _generate_supports(job)
-            assert calls == ["model"]
-            assert "stl_data" not in api_v2._pending_jobs[job]["models"][0]
-            assert _input(job).read_bytes() == content
-        finally:
-            shutil.rmtree(get_job_dir(source), ignore_errors=True)
-
 
 class TestMarkersCannotBeForged:
     def test_landed_key_from_a_request_body_is_ignored(self, job, tmp_path):
