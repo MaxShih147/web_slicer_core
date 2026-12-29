@@ -51,9 +51,12 @@ def _bottom_faces(mesh, z0):
     """Mask of the faces forming the flat bottom at z0."""
     cos_tilt = np.cos(np.radians(BOTTOM_MAX_TILT_DEG))
     facing_down = mesh.face_normals[:, 2] <= -cos_tilt
-    face_z = mesh.vertices[mesh.faces][:, :, 2]
-    on_floor = (face_z <= z0 + BOTTOM_Z_TOL).all(axis=1)
-    return facing_down & on_floor
+    return facing_down & _on_floor(mesh, z0)
+
+
+def _on_floor(mesh, z0):
+    """Mask of the faces that lie within the floor's height, whatever way they face."""
+    return (mesh.vertices[mesh.faces][:, :, 2] <= z0 + BOTTOM_Z_TOL).all(axis=1)
 
 
 def wall_can_take_chamfer(wall_thickness: float, closing_distance: float) -> bool:
@@ -84,7 +87,7 @@ def detect_base_chamfer(mesh: trimesh.Trimesh) -> dict:
     if above <= 0.0 or bottom_area < BOTTOM_MIN_SECTION_SHARE * above:
         return {"status": "no_base"}
 
-    if _rim_slope_share(mesh, bottom) >= CHAMFERED_MIN_RIM_SHARE:
+    if _rim_slope_share(mesh, z0) >= CHAMFERED_MIN_RIM_SHARE:
         return {"status": "already_chamfered"}
     if _wall_share(mesh, bottom, z0) < WALL_MIN_SHARE:
         return {"status": "base_too_thin"}
@@ -135,11 +138,15 @@ def _recess_area(mesh, bottom, z0):
     return float(mesh.area_faces[ceiling].sum())
 
 
-def _rim_slope_share(mesh, bottom):
-    """Share of the bottom's outline, by length, whose neighbouring side face
-    slopes down and outward the way a chamfer does."""
+def _rim_slope_share(mesh, z0):
+    """Share of the floor's outline, by length, whose neighbouring side face
+    slopes down and outward the way a chamfer does.
+
+    The floor here is every face within its height, also a tilted one: exports
+    leave hair-thin tilted triangles along the edge, which are no chamfer.
+    """
     pairs = mesh.face_adjacency
-    in_bottom = bottom[pairs]
+    in_bottom = _on_floor(mesh, z0)[pairs]
     rim = in_bottom[:, 0] != in_bottom[:, 1]
     if not rim.any():
         return 0.0

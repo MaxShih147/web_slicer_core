@@ -70,6 +70,16 @@ def test_base_with_a_chamfer_is_not_chamfered_again():
     assert detect_base_chamfer(_chamfered_box())["status"] == "already_chamfered"
 
 
+def test_slivers_around_the_floor_are_not_a_chamfer():
+    """Exported bases can have hair-thin, slightly tilted triangles along the
+    floor's edge. They slope like a chamfer but rise next to nothing."""
+    ring = lambda x, y, h: [[sx * x, sy * y, h] for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    base = trimesh.convex.convex_hull(np.array(
+        ring(10.0, 5.0, 8.0) + ring(10.0, 5.0, 0.0002) + ring(9.999, 4.999, 0.0)))
+    assert detect_base_chamfer(base)["status"] == "apply"
+    assert chamfer_existing_base(base) is not None
+
+
 def test_wall_too_low_for_a_chamfer_is_left_alone():
     """A 0.5 mm wall, then the side leans in at 18 degrees off flat: the
     chamfer cut at 0.9 mm would slice into that surface, not a straight wall."""
