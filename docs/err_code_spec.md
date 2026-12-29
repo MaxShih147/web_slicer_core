@@ -41,7 +41,7 @@ hand-maintained prose and is left untouched by --write. -->
 | `BOOLEAN_INVALID_MESH` | 422 | false | Boolean 運算前偵測到模型網格本身含幾何錯誤（如 non-manifold），無法處理 |
 | `NO_DRAIN_HOLES` | 422 | false | 在目前幾何中找不到可放置 drain hole 的 wall edge |
 | `NO_HEX_GRID_CELLS` | 422 | false | Hex grid 演算法未產生任何 cell，參數可能超出 hollow mesh 範圍 |
-| `HOLLOW_GENERATION_FAILED` | 422 | false | PrusaSlicer 無法產生 hollow interior mesh（幾何太薄、太複雜等） |
+| `HOLLOW_GENERATION_FAILED` | 422 | false | 切片引擎無法產生 hollow interior mesh（幾何太薄、太複雜等） |
 | `SUPPORT_HEAD_TOO_WIDE` | 422 | false | 支撐 pinhead 直徑對此幾何無效（`Invalid pinhead diameter`） |
 | `SUPPORT_HEAD_PENETRATION_INVALID` | 422 | false | 支撐 head penetration 值無效（`Invalid Head penetration`） |
 | `SUPPORT_ELEVATION_TOO_LOW` | 422 | false | 物件抬升高度過低，無法產生支撐（`Elevation is too low for object`） |
