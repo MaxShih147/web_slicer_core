@@ -32,8 +32,19 @@ WALL_CHECK_HEIGHT = 1.0
 # ...meaning faces whose normal is this close to horizontal (|z| < 0.5 allows
 # walls drafted up to 30 degrees)...
 WALL_MAX_NORMAL_Z = 0.5
-# ...covering at least this share of that band, by area.
+# ...covering at least this share of that band, by the area inside it.
 WALL_MIN_SHARE = 0.9
+# Ceilings of marks cut into the underside (text, a number) face straight down
+# like the floor does; more than this area of them (mm^2) means there are marks.
+RECESS_MIN_AREA = 0.5
+# A hollow wall loses CHAMFER_HEIGHT at the bed, where the cavity runs straight
+# down through the floor. It must keep at least this much there (mm): the
+# thinnest wall the page lets a user pick.
+MIN_RIM_AT_BED = 0.5
+# From this closing distance (mm, the default) the engine leaves the wall about
+# 0.9 mm thicker than asked, which makes up for the chamfer. Measured on 0.5 to
+# 3 mm walls; below it a 0.5 mm wall is cut through.
+SAFE_CLOSING_DISTANCE = 2.0
 
 
 def _bottom_faces(mesh, z0):
@@ -45,12 +56,23 @@ def _bottom_faces(mesh, z0):
     return facing_down & on_floor
 
 
+def wall_can_take_chamfer(wall_thickness: float, closing_distance: float) -> bool:
+    """Whether a base hollowed with these settings keeps a rim at the bed once
+    it is chamfered."""
+    return (
+        closing_distance >= SAFE_CLOSING_DISTANCE
+        or wall_thickness >= CHAMFER_HEIGHT + MIN_RIM_AT_BED
+    )
+
+
 def detect_base_chamfer(mesh: trimesh.Trimesh) -> dict:
     """Say whether ``mesh`` has a flat base that should get a chamfer.
 
     Returns ``{"status": s}`` where ``s`` is one of ``apply``,
-    ``already_chamfered``, ``no_base``, ``base_too_thin``, ``not_watertight``
-    (an open edge near the floor; holes higher up are fine).
+    ``already_chamfered``, ``no_base``, ``base_too_thin``, ``marked_base``
+    (something shallow is cut into the underside, which a new floor would
+    fill), ``not_watertight`` (an open edge near the floor; holes higher up
+    are fine).
     """
     z0 = float(mesh.vertices[:, 2].min())
     if _open_edges_below(mesh, z0 + WALL_CHECK_HEIGHT):
@@ -66,26 +88,51 @@ def detect_base_chamfer(mesh: trimesh.Trimesh) -> dict:
         return {"status": "already_chamfered"}
     if _wall_share(mesh, bottom, z0) < WALL_MIN_SHARE:
         return {"status": "base_too_thin"}
+    if _recess_area(mesh, bottom, z0) > RECESS_MIN_AREA:
+        return {"status": "marked_base"}
     return {"status": "apply"}
 
 
 def _wall_share(mesh, bottom, z0):
-    """Share, by area, of the faces just above the bottom that are steep wall.
+    """Share, by area, of the surface just above the bottom that is steep wall.
 
-    Looks from just over the floor up to WALL_CHECK_HEIGHT, a little above the
-    chamfer cut, so the cut never lands on gum or tooth surface.
+    Looks from the floor up to WALL_CHECK_HEIGHT, a little above the chamfer
+    cut, so the cut never lands on gum or tooth surface. Only the part of a
+    face inside that band counts: a wall's triangles often run its full
+    height, and would outvote a low spot next to them.
     """
-    face_z = mesh.vertices[mesh.faces][:, :, 2]
-    in_band = (
-        ~bottom
-        & (face_z.max(axis=1) > z0 + BOTTOM_Z_TOL)
-        & (face_z.min(axis=1) < z0 + WALL_CHECK_HEIGHT)
-    )
-    total = float(mesh.area_faces[in_band].sum())
+    area = np.where(bottom, 0.0, mesh.area_faces) * _share_below(mesh, z0 + WALL_CHECK_HEIGHT)
+    total = float(area.sum())
     if total <= 0.0:
         return 0.0
-    steep = in_band & (np.abs(mesh.face_normals[:, 2]) < WALL_MAX_NORMAL_Z)
-    return float(mesh.area_faces[steep].sum()) / total
+    steep = np.abs(mesh.face_normals[:, 2]) < WALL_MAX_NORMAL_Z
+    return float(area[steep].sum()) / total
+
+
+def _share_below(mesh, z):
+    """For each face, the share of its area that lies below height ``z``."""
+    low, mid, high = np.sort(mesh.vertices[mesh.faces][:, :, 2], axis=1).T
+    # The cut-off tip is similar to the part of the face on its side of `mid`,
+    # so its area goes with the square of its height.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tip = (z - low) ** 2 / ((high - low) * (mid - low))
+        rest = 1.0 - (high - z) ** 2 / ((high - low) * (high - mid))
+    return np.select([z >= high, z <= low, z < mid], [1.0, 0.0, tip], default=rest)
+
+
+def _recess_area(mesh, bottom, z0):
+    """Area of the downward-facing level faces a little above the floor: the
+    ceilings of whatever is cut into the underside no deeper than the part of
+    the model the chamfer rebuilds."""
+    cos_tilt = np.cos(np.radians(BOTTOM_MAX_TILT_DEG))
+    face_z = mesh.vertices[mesh.faces][:, :, 2]
+    ceiling = (
+        ~bottom
+        & (mesh.face_normals[:, 2] <= -cos_tilt)
+        & (face_z.min(axis=1) > z0 + BOTTOM_Z_TOL)
+        & (face_z.max(axis=1) <= z0 + CHAMFER_HEIGHT)
+    )
+    return float(mesh.area_faces[ceiling].sum())
 
 
 def _rim_slope_share(mesh, bottom):
@@ -149,6 +196,10 @@ LOOP_Z_TOL = 1e-5  # mm: a cut loop's vertices all lie on the cut plane
 # A self-crossing cut outline is untangled when that changes its area by no
 # more than this share; more than that is not a small fold.
 FOLD_MAX_AREA_CHANGE = 0.005
+# A cut point may move this far at most on its way to the floor (mm). A
+# straight edge moves CHAMFER_HEIGHT and a corner more, twice that at 60
+# degrees; beyond it the part it stands on is too narrow to be inset.
+MAX_INSET_MOVE = 2.0 * CHAMFER_HEIGHT + 0.01
 
 
 def chamfer_existing_base(mesh: trimesh.Trimesh) -> "trimesh.Trimesh | None":
@@ -161,8 +212,8 @@ def chamfer_existing_base(mesh: trimesh.Trimesh) -> "trimesh.Trimesh | None":
     base panel's chamfer does.
 
     Returns the new mesh, or ``None`` when the chamfer cannot be built safely
-    (the inset changes the outline's shape, or the result is not closed); the
-    caller then keeps the original.
+    (the inset changes the outline's shape, a hole is as narrow as an engraved
+    stroke, or the result is not closed); the caller then keeps the original.
     """
     import manifold3d
 
@@ -199,6 +250,9 @@ def chamfer_existing_base(mesh: trimesh.Trimesh) -> "trimesh.Trimesh | None":
         floor_offset = next_index
         for loop, ring in zip([outer] + holes, rings):
             dropped = _drop_onto(ring, upper.vertices[loop, :2])
+            moved = np.linalg.norm(dropped - upper.vertices[loop, :2], axis=1)
+            if moved.max() > MAX_INSET_MOVE:  # a narrow tab would lose its footing
+                return None
             floor = np.column_stack([dropped, np.full(len(loop), z0)])
             below = np.arange(next_index, next_index + len(loop))
             vertices.append(floor)
@@ -324,13 +378,18 @@ def _group_outlines(vertices, loops):
 def _inset_rings(vertices, outer, holes):
     """The outline pulled CHAMFER_HEIGHT into the material: one ring per loop,
     in the order ``[outer] + holes``; ``None`` if the inset changes the
-    outline's shape (a part narrower than twice the chamfer disappears)."""
+    outline's shape, or a hole is a narrow engraved stroke. A narrow part of
+    the outline that only shortens shows in how far its points then move."""
     from shapely.geometry import Polygon
 
     poly = _repaired(Polygon(vertices[outer, :2]))
     for hole in holes:
         cut = _repaired(Polygon(vertices[hole, :2]))
         if poly is None or cut is None:
+            return None
+        # Narrower than twice the chamfer all over: an engraved stroke, which
+        # the chamfer would flare out of shape, not the opening of a cavity.
+        if cut.buffer(-CHAMFER_HEIGHT).is_empty:
             return None
         poly = poly.difference(cut)
     if poly is None or poly.geom_type != "Polygon":

@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import trimesh
 
-from .base_chamfer import chamfer_existing_base, detect_base_chamfer
+from .base_chamfer import chamfer_existing_base, detect_base_chamfer, wall_can_take_chamfer
 from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
 from .jobs import get_job_dir, write_job_status
@@ -1152,7 +1152,13 @@ async def _run_ortho_pipeline_steps(
         # sections, which the chamfer below would change on short models.
         is_u_arch = _is_u_arch_from_low_sections(input_mesh)
 
-        if chamfer_base:
+        closing = _U_ARCH_HOLLOW_CLOSING_DISTANCE if is_u_arch else hollowing_closing_distance
+        if chamfer_base and not wall_can_take_chamfer(hollowing_min_thickness, closing):
+            logger.info(
+                f"[ortho_pipeline:{job_id}] Base chamfer: skipped, a {hollowing_min_thickness} mm "
+                f"wall would be too thin at the bed"
+            )
+        elif chamfer_base:
             input_path, input_mesh = _chamfer_base_if_missing(job_id, job_dir, input_path, input_mesh)
 
         if is_u_arch:

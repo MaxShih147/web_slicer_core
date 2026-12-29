@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from agent.base_chamfer import chamfer_existing_base, detect_base_chamfer
+from agent.base_chamfer import chamfer_existing_base, detect_base_chamfer, wall_can_take_chamfer
 
 
 def _box(extents=(20.0, 10.0, 8.0)):
@@ -238,3 +238,60 @@ def test_a_small_fold_in_the_wall_does_not_stop_the_chamfer():
     out = chamfer_existing_base(folded)
     assert out is not None
     assert out.is_watertight
+
+
+# ---------- Shapes the chamfer must leave alone ----------
+
+def _minus(mesh, *cutters):
+    return trimesh.boolean.difference([mesh, *cutters], engine="manifold")
+
+
+def _block(x, y, z):
+    """A solid spanning the given (min, max) ranges."""
+    lo, hi = np.array([x, y, z], float).T
+    mesh = trimesh.creation.box(extents=hi - lo)
+    mesh.apply_translation((lo + hi) / 2.0)
+    return mesh
+
+
+def test_one_low_side_on_a_tall_base_is_left_alone():
+    """Gum comes down to 0.5 mm along one side. The other walls are tall
+    triangles; their height must not outvote what stands in the lowest 1 mm."""
+    base = _minus(_box((30.0, 20.0, 18.0)), _block((12, 20), (-20, 20), (0.5, 20)))
+    assert detect_base_chamfer(base)["status"] == "base_too_thin"
+
+
+def test_a_narrow_tab_on_a_wide_base_keeps_its_footing():
+    """The body is wide enough for the chamfer, the 1.5 mm tab is not."""
+    base = trimesh.boolean.union(
+        [_box((40.0, 20.0, 8.0)), _block((19, 30), (-0.75, 0.75), (0, 8))], engine="manifold")
+    assert chamfer_existing_base(base) is None
+
+
+@pytest.mark.parametrize("depth", [0.5, 1.0, 2.0])
+def test_marks_engraved_under_the_base_are_kept(depth):
+    """Shallow strokes would be filled by the new floor, deeper ones flared."""
+    strokes = [_block((x, x + 1.2), (-3, 3), (-1, depth)) for x in (-6, 0, 6)]
+    base = _minus(_box((40.0, 20.0, 18.0)), *strokes)
+    applied = detect_base_chamfer(base)["status"] == "apply" and chamfer_existing_base(base) is not None
+    assert not applied
+
+
+@pytest.mark.parametrize("wall, chamfered", [(0.5, False), (1.0, False), (1.5, True), (3.0, True)])
+def test_thin_hollow_wall_goes_without_the_chamfer(tmp_path, monkeypatch, wall, chamfered):
+    """The cavity runs straight down through the floor, so the chamfer takes
+    0.9 mm off the wall at the bed: a thin U-arch wall would have no rim left."""
+    result, cleaned = _run_pipeline_on_horseshoe(
+        tmp_path, monkeypatch, chamfer_base=True, hollowing_min_thickness=wall)
+    pulled_in = _floor_reach(cleaned) - _floor_reach(result)
+    assert pulled_in == pytest.approx(0.9 if chamfered else 0.0, abs=0.05)
+
+
+@pytest.mark.parametrize("wall, closing, ok", [
+    (0.5, 2.0, True),  # the default closing leaves the wall thick enough
+    (1.0, 1.0, False),
+    (1.0, 0.0, False),
+    (1.5, 0.0, True),
+])
+def test_which_hollow_settings_leave_room_for_the_chamfer(wall, closing, ok):
+    assert wall_can_take_chamfer(wall, closing) is ok
