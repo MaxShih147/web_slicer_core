@@ -4,6 +4,7 @@ SHA-256 of its two tables; a job then names it and says where it stands.
 The promise under test: a job given a key and a matrix gets the very file an
 upload of the placed model would have given it.
 """
+import asyncio
 import hashlib
 import io
 import json
@@ -201,7 +202,24 @@ def test_a_key_the_store_does_not_hold_is_named(client):
     assert "2" * 64 in r.json()["message"]
 
 
-@pytest.mark.parametrize("matrix", [[1, 2, 3], IDENTITY[:15] + [2], IDENTITY[:12] + [float("nan"), 0, 0, 1]])
+def test_a_matrix_the_page_multiplied_out_may_be_off_by_rounding(client, tmp_path):
+    """The page sends world x inverse(world) for a one-click result. Its last
+    number then comes out a hair off 1 about one time in three."""
+    vertices, faces = _sphere()
+    key, _ = _put(client, _indexed(vertices, faces))
+    rounded = [1.0000000000000002, 0, 0, 0, 4.336808689942018e-19, 1, 0, 0,
+               3.469446951953614e-18, 0, 1.0000000000000002, 1e-17,
+               0.1405926590223529, 0.015145660332531887, 0.0000010474344538380365, 1.0000000000000002]
+    job_id = client.post("/api/v2/slices", json={}).json()["data"]["jobId"]
+    r = client.post(f"/api/v2/slices/{job_id}/stored-models", json={"models": [{"key": key, "matrix": rounded}]})
+    assert r.status_code == 200, r.json()
+    out = tmp_path / "placed.stl"
+    asyncio.run(api_v2._land_model(api_v2._pending_jobs[job_id]["models"][0], out))
+    assert np.array_equal(stl_io.read_binary_stl_triangles(out), _three_apply(vertices, rounded)[faces])
+
+
+@pytest.mark.parametrize("matrix", [[1, 2, 3], IDENTITY[:15] + [2], IDENTITY[:15] + [1.0001],
+                                    IDENTITY[:3] + [0.001] + IDENTITY[4:], IDENTITY[:12] + [float("nan"), 0, 0, 1]])
 def test_a_matrix_that_cannot_place_a_model_is_refused(client, matrix):
     key, _ = _put(client, _indexed(*_sphere()))
     job_id = client.post("/api/v2/slices", json={}).json()["data"]["jobId"]
