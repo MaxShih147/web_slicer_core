@@ -41,10 +41,11 @@
 - [x] 4.3 參數錯誤的 422 回應帶 `fields` 與 `values`。`CONFIG_VALIDATION_ERROR` 與 `VALIDATION_ERROR` 帶 `fields`
 - [x] 4.4 布林運算區分主模型、第二個模型與空結果
 - [x] 4.5 挖空區分太薄與破洞
-- [x] 4.6 一鍵處理保留 `NO_HEX_GRID_CELLS` 與布林錯誤碼
+- [x] 4.6 一鍵處理保留布林錯誤碼
 - [x] 4.7 回報 `orthoOutcome` 與 `orientOutcome`
 - [x] 4.8 `INVALID_MODEL` 附 `data.reason`
 - [x] 4.9 匯出支撐點失敗時記錄錯誤碼
+- [x] 4.11 挖空空間內沒有格子時，保留原模型並回報 `ORTHO_HOLLOW_SKIPPED`，不再回報 `NO_HEX_GRID_CELLS`（PM 於 2026-12-29 決定）。獨立端點 `generate-hex-grid` 不變
 - [x] 4.10 切片時寫出有效的 `bed_shape`，支撐流程不檢查（design D10）
 
 4.2、4.9、4.10 來自 Kuroshio 的驗收紀錄，PM 於 2026-12-27 要求先處理，所以早於第 1 組完成。改前失敗、改後通過的測試在 `agent/tests/test_engine_reasons_reach_the_job.py`。第 1 組建立案例清單時，這些項目直接記為 `done`。

@@ -2997,7 +2997,10 @@ def generate_hex_grid(
         hollow_mesh: trimesh.Trimesh hollow mesh for ray-based height adaptation
 
     Returns:
-        trimesh.Trimesh mesh or None if no cells built
+        trimesh.Trimesh mesh or None if no cells built. With a hollow mesh,
+        ``metadata["cavity_too_low"]`` is true when every cell whose centre lies
+        in the cavity was left out because the ceiling is too low for it. The
+        mesh then holds only cells beside the cavity.
     """
     import math
     import numpy as np
@@ -3048,6 +3051,7 @@ def generate_hex_grid(
 
     # Perform batched raycasting
     cell_heights = {}  # (row, col) -> prism_height or None (skip)
+    cells_in_cavity = 0
 
     if has_hollow and ray_origins_list:
         ray_origins = np.array(ray_origins_list, dtype=np.float64)
@@ -3064,6 +3068,7 @@ def generate_hex_grid(
                     cell_heights[(row, col)] = None  # skip
                 else:
                     cell_heights[(row, col)] = h_val
+                    cells_in_cavity += 1
             else:
                 cell_heights[(row, col)] = inner_max_z - pyramid_height
 
@@ -3131,6 +3136,7 @@ def generate_hex_grid(
         faces=np.array(faces, dtype=np.int64),
         process=False,
     )
+    mesh.metadata["cavity_too_low"] = cells_skipped > 0 and cells_in_cavity == 0
 
     import logging
     logger = logging.getLogger(__name__)

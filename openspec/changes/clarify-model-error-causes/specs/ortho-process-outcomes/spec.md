@@ -22,11 +22,7 @@
 
 ### Requirement: 一鍵處理的內部步驟須保留具體錯誤碼
 
-一鍵處理因六角網格或布林運算失敗時，工作狀態 SHALL 帶出該步驟的錯誤碼，MUST NOT 退回 `JOB_FAILED`。
-
-#### Scenario: 網格沒有格子
-- **WHEN** 六角網格步驟沒有產生任何格子
-- **THEN** 錯誤碼為 `NO_HEX_GRID_CELLS`
+一鍵處理因布林運算失敗時，工作狀態 SHALL 帶出該步驟的錯誤碼，MUST NOT 退回 `JOB_FAILED`。
 
 #### Scenario: 布林運算結果是空的
 - **WHEN** `hex_wall_thickness` 為 200，布林運算後沒有剩餘網格
@@ -34,11 +30,16 @@
 
 ### Requirement: 略過挖空須回報
 
-一鍵處理成功但未挖空時，工作 SHALL 維持 `COMPLETED`，並帶 `orthoOutcome: "ORTHO_HOLLOW_SKIPPED"`。有挖空時 MUST NOT 帶此欄位。輸出的模型 MUST 與本變更前相同。
+一鍵處理成功但未挖空時，工作 SHALL 維持 `COMPLETED`，並帶 `orthoOutcome: "ORTHO_HOLLOW_SKIPPED"`。有挖空時 MUST NOT 帶此欄位。除了挖空空間太矮的情況，輸出的模型 MUST 與本變更前相同。
 
 #### Scenario: 挖空空間太窄
 - **WHEN** 內部寬度不足，系統保留原模型
 - **THEN** 工作為 `COMPLETED`，`orthoOutcome` 為 `ORTHO_HOLLOW_SKIPPED`
+
+#### Scenario: 挖空空間太矮
+- **WHEN** 挖空空間內的格子全部因高度不足而略過，或六角網格沒有產生任何格子
+- **THEN** 系統保留原模型，工作為 `COMPLETED`，`orthoOutcome` 為 `ORTHO_HOLLOW_SKIPPED`
+- **AND** MUST NOT 只挖掉邊緣的格子與排液通道
 
 #### Scenario: 舊的工作狀態檔
 - **WHEN** 讀取沒有 `orthoOutcome` 的 `status.json`

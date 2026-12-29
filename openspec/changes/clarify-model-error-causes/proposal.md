@@ -19,7 +19,7 @@
 - 匯出支撐點失敗時記錄錯誤碼。目前任何失敗都沒有錯誤碼。
 - 切片時寫出有效的 `bed_shape`。目前的格式無效，引擎不檢查成型範圍，超出的部分會被切掉，工作仍算成功。
 - 參數錯誤的 422 回應帶 `fields` 與 `values`。
-- 挖空新增 `HOLLOW_MODEL_TOO_THIN`、`HOLLOW_INVALID_MESH`；一鍵處理的六角網格與布林失敗改為保留具體錯誤碼，例如 `NO_HEX_GRID_CELLS`、`BOOLEAN_FAILED`。
+- 挖空新增 `HOLLOW_MODEL_TOO_THIN`、`HOLLOW_INVALID_MESH`；一鍵處理的布林失敗改為保留具體錯誤碼，例如 `BOOLEAN_FAILED`。
 - 一鍵處理成功但略過步驟時，回報 `ORTHO_HOLLOW_SKIPPED` 或 `AUTO_ORIENT_NO_DRILL_AXIS`。
 - 布林運算新增 `BOOLEAN_TOOL_MESH_INVALID`（第二個模型破損）與 `BOOLEAN_EMPTY_RESULT`（結果是空的）。
 - `INVALID_MODEL` 附上檔案損毀的原因代號。

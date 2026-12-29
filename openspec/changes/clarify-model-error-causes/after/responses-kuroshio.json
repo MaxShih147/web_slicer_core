@@ -89,10 +89,23 @@
  },
  "ortho-no-hex-cells": {
   "http": 200,
-  "success": false,
-  "code": "NO_HEX_GRID_CELLS",
-  "message": "Step 4: Hex grid generation failed - no cells built",
-  "data": {}
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ },
+ "ortho-cavity-too-low": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
  },
  "ortho-boolean-empty": {
   "http": 200,

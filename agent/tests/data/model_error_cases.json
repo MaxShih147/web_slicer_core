@@ -394,9 +394,49 @@
  },
  "expected": {
   "http": 200,
-  "success": false,
-  "code": "NO_HEX_GRID_CELLS",
-  "data": {}
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ }
+},
+{
+ "id": "ortho-cavity-too-low",
+ "feature": "一鍵處理",
+ "item": "挖空空間太矮，內部放不下格子",
+ "kind": "change",
+ "trigger": "real",
+ "engines": [
+  "prusa",
+  "kuroshio"
+ ],
+ "do": {
+  "flow": "ortho",
+  "model": "base",
+  "body": {
+   "hex_pyramid_height": 22
+  }
+ },
+ "status": "done",
+ "current": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ },
+ "expected": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
  }
 },
 {

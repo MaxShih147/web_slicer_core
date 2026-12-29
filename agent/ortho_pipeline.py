@@ -1320,10 +1320,14 @@ async def run_ortho_pipeline(
             hollow_mesh=hollow_mesh,
             layout=grid_layout,
         )
-        if hex_mesh is None:
-            raise ProcessingError(
-                "NO_HEX_GRID_CELLS", "Step 4: Hex grid generation failed - no cells built"
+        # The cells are what gets cut out of the model, so without one inside the
+        # cavity there is nothing worth hollowing: the model stays solid.
+        if hex_mesh is None or hex_mesh.metadata.get("cavity_too_low"):
+            _complete_as_no_hollow(
+                job_id, job_dir, input_path, output_dir, status_data, total_steps,
+                reason="No hex cell fits the hollow interior",
             )
+            return
 
         # ===== Step 5: Generate drain holes =====
         _update_progress(job_id, 5, total_steps, "Generating drain holes...", status_data)

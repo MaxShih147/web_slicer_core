@@ -1,7 +1,7 @@
 # 模型功能錯誤對照表：prusa
 
-- 日期：2026-12-27
-- 後端 commit：`a10e952`
+- 日期：2026-12-29
+- 後端 commit：`0db1629`
 - 引擎：`slicer-engine.exe`，sha256 `0dad5c3bf56f`
 - 「現在」是這次實際執行的結果。「修改前」是清單的紀錄。
 - 「模擬」表示替換了其中一個步驟，不是真實觸發。
@@ -20,7 +20,8 @@
 | 一鍵處理 | 挖空失敗，原因無法細分<br>`ortho-hollow-other` | 要修改 | 真實 | 200 `HOLLOW_GENERATION_FAILED` | 200 `HOLLOW_GENERATION_FAILED` | 200 `HOLLOW_GENERATION_FAILED` | 已完成 |
 | 一鍵處理 | 模型太薄，沒有空間挖空<br>`ortho-too-thin` | 要修改 | 真實 | 200 `HOLLOW_GENERATION_FAILED` | 200 `HOLLOW_MODEL_TOO_THIN` | 200 `HOLLOW_MODEL_TOO_THIN` | 已完成 |
 | 一鍵處理 | 模型有破洞，無法挖空<br>`ortho-open-mesh` | 要修改 | 真實 | 200 `HOLLOW_GENERATION_FAILED` | 200 `HOLLOW_INVALID_MESH` | 200 `HOLLOW_INVALID_MESH` | 已完成 |
-| 一鍵處理 | 六角網格沒有格子<br>`ortho-no-hex-cells` | 要修改 | 模擬 | 200 `JOB_FAILED` | 200 `NO_HEX_GRID_CELLS` | 200 `NO_HEX_GRID_CELLS` | 已完成 |
+| 一鍵處理 | 六角網格沒有格子<br>`ortho-no-hex-cells` | 要修改 | 模擬 | 200 `JOB_FAILED` | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 已完成 |
+| 一鍵處理 | 挖空空間太矮，內部放不下格子<br>`ortho-cavity-too-low` | 要修改 | 真實 | 200 成功 | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 已完成 |
 | 一鍵處理 | 模型合併或相減失敗<br>`ortho-boolean-empty` | 要修改 | 真實 | 200 `JOB_FAILED` | 200 `BOOLEAN_EMPTY_RESULT` | 200 `BOOLEAN_EMPTY_RESULT` | 已完成 |
 | 一鍵處理 | 手術導板找不到鑽孔方向<br>`ortho-no-drill-axis` | 要修改 | 真實 | 200 成功 rotation_rad=[0.0, 0.0, 0.0] | 200 成功 rotation_rad=[0.0, 0.0, 0.0], orientOutcome="AUTO_ORIENT_NO_DRILL_AXIS" | 200 成功 rotation_rad=[0.0, 0.0, 0.0], orientOutcome="AUTO_ORIENT_NO_DRILL_AXIS" | 已完成 |
 | 一鍵處理 | 挖空空間太窄<br>`ortho-hollow-skipped` | 要修改 | 真實 | 200 成功 | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 200 成功 orthoOutcome="ORTHO_HOLLOW_SKIPPED" | 已完成 |
