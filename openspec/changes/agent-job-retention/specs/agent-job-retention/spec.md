@@ -23,7 +23,7 @@ agent SHALL 在啟動 60 秒後，以及之後每 6 小時，刪除 `JOBS_DIR` �
 
 ### Requirement: 任何請求都算使用
 
-agent 收到帶有工作編號的請求時，SHALL 更新該工作的最後使用時間，包含 `/api/v2/slices/{job_id}` 與 `/api/jobs/{job_id}` 底下的所有路由，`use-model-from` 的來源工作，以及 `POST /api/v2/boolean` 的 `parent_job_id`。同一工作在 10 分鐘內 MAY 只更新一次。對不存在的工作發出請求 MUST NOT 建立資料夾。編號不符合工作編號格式時 MUST NOT 更新任何檔案或資料夾的時間。更新失敗 MUST NOT 影響該請求的結果。
+agent 收到帶有工作編號的請求時，SHALL 更新該工作的最後使用時間，包含 `/api/v2/slices/{job_id}`、`/api/v2/auto-process/{job_id}` 與 `/api/jobs/{job_id}` 底下的所有路由，以及 `POST /api/v2/boolean` 的 `parent_job_id`。同一工作在 10 分鐘內 MAY 只更新一次。對不存在的工作發出請求 MUST NOT 建立資料夾。編號不符合工作編號格式時 MUST NOT 更新任何檔案或資料夾的時間。更新失敗 MUST NOT 影響該請求的結果。
 
 #### Scenario: 下載結果延長保留
 - **WHEN** 一個 13 天前完成的工作，今天被下載結果檔，兩天後清除執行
@@ -34,7 +34,7 @@ agent 收到帶有工作編號的請求時，SHALL 更新該工作的最後使�
 - **THEN** 回應 SHALL 為 `JOB_NOT_FOUND`，且 `JOBS_DIR` 下 SHALL 不出現該編號的資料夾
 
 #### Scenario: 編號指向工作資料夾以外
-- **WHEN** 請求路徑的工作編號或來源編號是 `..%5Csecret` 這類不符合格式的值
+- **WHEN** 請求路徑的工作編號是 `..%5Csecret` 這類不符合格式的值
 - **THEN** `JOBS_DIR` 以外的檔案與資料夾的時間 SHALL 保持不變
 
 #### Scenario: 作為布林運算的上層工作
@@ -62,6 +62,10 @@ agent MUST NOT 刪除在引擎佇列中等待或執行的工作，也 MUST NOT �
 - **THEN** 該工作的狀態 SHALL 為 `failed`，到期後 SHALL 可以被清除
 - **AND** 呼叫端收到的錯誤 SHALL 與改前相同
 
+#### Scenario: 一鍵處理中沒有執行的模型
+- **WHEN** 一鍵處理的模型位置請求在建立工作資料夾之後被拒絕，或等待時間已過
+- **THEN** 該模型的工作狀態 SHALL 為 `failed`，到期後 SHALL 可以被清除
+
 ### Requirement: 閒置的 pending job 到期後移除
 
 尚未執行、且閒置超過保留期限的 pending job，agent SHALL 移除其記憶體項目、暫存檔與工作資料夾（如有）。工作資料夾無法移除時，記憶體項目與暫存檔 SHALL 一併保留到下一輪。
@@ -84,7 +88,7 @@ agent MUST NOT 刪除在引擎佇列中等待或執行的工作，也 MUST NOT �
 清除 SHALL 只刪除 `JOBS_DIR` 直接底下、名稱符合工作編號格式的資料夾，以及清除本身留下的暫存項目。MUST NOT 更動 `JOBS_DIR` 以外的任何檔案，包含檔案庫。
 
 #### Scenario: 其他項目保留
-- **WHEN** `JOBS_DIR` 下有 `.pending_spool` 與名稱不符合編號格式的項目，且清除執行
+- **WHEN** `JOBS_DIR` 下有 `.pending_spool`、`.model_store` 與名稱不符合編號格式的項目，且清除執行
 - **THEN** 這些項目 SHALL 保持不變
 
 ### Requirement: 清除失敗不影響服務

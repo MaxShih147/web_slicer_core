@@ -15,7 +15,7 @@ agent 把每個工作的模型與結果寫在 `JOBS_DIR/<job_id>/`，完成後�
 - 已刪除的工作回既有的 `JOB_NOT_FOUND`，不新增錯誤代碼。
 - 布林運算中途發生例外時，把該工作標為失敗，避免它停在 `processing` 而無法清除。回給呼叫端的錯誤不變。
 
-不在本 change：總容量上限、檔案庫（`file_library`）、Launcher 的一次性清除、讓使用者在介面上手動清除、縮減單一工作內的中間檔。
+不在本 change：總容量上限、檔案庫（`file_library`）、Launcher 的一次性清除、讓使用者在介面上手動清除、縮減單一工作內的中間檔、模型存放區（已有自己的清除）。
 
 ## Capabilities
 
@@ -29,6 +29,6 @@ agent 把每個工作的模型與結果寫在 `JOBS_DIR/<job_id>/`，完成後�
 
 ## Impact
 
-- `agent/jobs.py`（到期判斷與刪除）、`agent/api_v2.py`（pending job 的移除、布林運算的失敗狀態與 `parent_job_id`）、`agent/job_usage.py`（新檔，記錄使用時間）、`agent/main.py`（掛上 middleware、背景工作）、`agent/config.py`（設定）。
+- `agent/jobs.py`（到期判斷與刪除）、`agent/api_v2.py`（pending job 的移除、布林運算的失敗狀態與 `parent_job_id`）、`agent/job_usage.py`（新檔，記錄使用時間）、`agent/main.py`（掛上 middleware、背景工作）、`agent/auto_process.py`（沒有執行的模型標為失敗）、`agent/config.py`（設定，並與 `agent/model_store.py` 共用保留天數）。
 - DS-Online：行為不變。`slicingService.js` 中「後端 job 目錄無 TTL」的註解要更新。
 - Bundle-Launcher：不需修改。

@@ -16,7 +16,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from agent import api_v2, jobs
+from agent import api_v2, auto_process, jobs
 from agent.errors import APIError
 from agent.main import app
 from agent.models import JobStatus
@@ -92,15 +92,17 @@ _BODIES = {
     "/api/v2/slices/{job_id}/upload": {"files": {"file": ("m.stl", _stl())}},
     "/api/v2/slices/{job_id}/upload-support": {"files": {"file": ("m.stl", _stl())}},
     "/api/v2/slices/{job_id}/cut": {"json": {"cut_height": 1.0}},
+    "/api/v2/slices/{job_id}/stored-models": {"json": {"models": []}},
+    "/api/v2/auto-process/{job_id}/items/{index}/placement": {"json": {"matrix": []}},
 }
 
 # Read from the app, so a route added later is covered without touching this.
-# The v2 router is listed by itself: newer FastAPI versions do not flatten an
+# The included routers are listed by themselves: newer FastAPI versions do not flatten an
 # included router into app.routes.
 JOB_ROUTES = sorted(
     {
         (method, route.path)
-        for route in [*app.routes, *api_v2.router.routes]
+        for route in [*app.routes, *api_v2.router.routes, *auto_process.router.routes]
         if isinstance(route, APIRoute) and "{job_id}" in route.path
         for method in route.methods
     }
@@ -109,7 +111,7 @@ JOB_ROUTES = sorted(
 
 def _call(client, method, path, job_id):
     url = path.replace("{job_id}", job_id)
-    for name, value in (("source_job_id", "source"), ("prior_id", "0"), ("idx", "0")):
+    for name, value in (("prior_id", "0"), ("idx", "0"), ("index", "0")):
         url = url.replace("{%s}" % name, value)
     assert "{" not in url, f"give {path} a value for its other path parameters"
     kwargs = _BODIES.get(path, {"json": {}} if method != "GET" else {})
@@ -160,69 +162,6 @@ def test_generated_ids_pass_the_shared_check(root):
     job_id = jobs.create_job_id()
     assert jobs.create_job(job_id) == root / "jobs" / job_id
     assert jobs.job_exists(job_id)
-
-
-class TestUseModelFrom:
-    @pytest.fixture
-    def job(self, client):
-        source = jobs.create_job("source")
-        (source / "output" / "boolean.stl").write_bytes(_stl(b"output"))
-        (source / "output" / "sub").mkdir()
-        (source / "output" / "sub" / "part.stl").write_bytes(_stl(b"sub"))
-        (source / "input" / "model.stl").write_bytes(_stl(b"input"))
-        return client.post("/api/v2/slices", json={}).json()["data"]["jobId"]
-
-    def _use(self, client, job, source_id="source", **params):
-        return client.post(f"/api/v2/slices/{job}/use-model-from/{source_id}", params=params)
-
-    @pytest.mark.parametrize("encoded, decoded", BAD_IDS)
-    def test_malformed_source_job(self, client, job, encoded, decoded):
-        response = self._use(client, job, encoded)
-        assert response.status_code == 404
-        assert response.json()["code"] == "JOB_NOT_FOUND"
-        assert api_v2._pending_jobs[job]["models"] == []
-
-    @pytest.mark.parametrize(
-        "source_file",
-        [
-            "../../../secret/output/boolean.stl",
-            "..\\..\\..\\secret\\output\\boolean.stl",
-            "../../../status.json",
-            "../status.json",
-            "sub/../../status.json",
-            "<absolute>",
-            "",
-            ".",
-            "..",
-            "sub",
-            "a\0b",
-            "missing.stl",
-        ],
-    )
-    def test_bad_source_file(self, client, root, job, source_file):
-        if source_file == "<absolute>":
-            source_file = str(root / "secret" / "output" / "boolean.stl")
-        response = self._use(client, job, source_file=source_file)
-        assert response.status_code == 404
-        assert response.json()["code"] == "MODEL_NOT_FOUND"
-        assert api_v2._pending_jobs[job]["models"] == []
-
-    @pytest.mark.parametrize(
-        "params, marker",
-        [
-            ({}, b"output"),
-            ({"source_file": "boolean.stl"}, b"output"),
-            ({"source_file": "model.stl"}, b"input"),
-            ({"source_file": "sub/part.stl"}, b"sub"),
-        ],
-    )
-    def test_legitimate_source_file(self, client, job, params, marker):
-        response = self._use(client, job, **params)
-        assert response.status_code == 200
-        assert api_v2._pending_jobs[job]["models"][0]["stl_data"] == _stl(marker)
-
-    def test_unknown_source_job_is_still_model_not_found(self, client, job):
-        assert self._use(client, job, "nosuchjob").json()["code"] == "MODEL_NOT_FOUND"
 
 
 class TestBooleanParent:

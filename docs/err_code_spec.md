@@ -31,7 +31,8 @@ hand-maintained prose and is left untouched by --write. -->
 | `JOB_ALREADY_EXECUTED` | 409 | false | Job 已執行，不再接受修改 |
 | `JOB_STILL_PROCESSING` | 200 | true | Job 尚未完成，無法下載結果 |
 | `JOB_FAILED` | 409 | false | Job 執行失敗，無法下載結果 |
-| `JOB_TIMEOUT` | 409 | false | Job 超過時間上限，引擎已被背景服務強制結束（產生支撐 300 秒、抽殼 120 秒、切片連續 120 秒沒有輸出） |
+| `JOB_TIMEOUT` | 409 | false | Job 或計算超過時間上限，已被背景服務強制結束（上限表在 agent/sla_operations.py：產生支撐 300 秒、抽殼 120 秒、切片連續 120 秒沒有輸出或總共 1800 秒、壓字與底座 150 秒、導板轉正 240 秒等） |
+| `JOB_CANCELLED` | 409 | true | Job 在完成前被取消：使用者按了取消、頁面已離開，或排隊時已經沒有頁面在查詢它 |
 | `JOB_INTERRUPTED` | 409 | true | 背景服務重新啟動時，這個 Job 還在等待或處理中；它不會再執行，請重新送出 |
 | `MODEL_NOT_FOUND` | 404 | false | Job 上沒有模型，或指定的 source 檔案不存在 |
 | `ORIGIN_FORBIDDEN` | 403 | false | 寫入請求的 Origin 不在 CORS 白名單 |
@@ -118,15 +119,64 @@ hand-maintained prose and is left untouched by --write. -->
 
 ---
 
-### `POST /api/v2/slices/{job_id}/use-model-from/{source_job_id}`
+### `POST /api/v2/models/missing`
 
-從另一個 job 的輸出複製模型，避免重新上傳。
+問模型存放區缺哪些模型（以內容指紋查）。
+
+錯誤：
+
+- VALIDATION_ERROR // 指紋不是 64 個小寫十六進位字元
+
+---
+
+### `PUT /api/v2/models/{key}`
+
+把模型（兩張表）存進模型存放區。`key` 是檔案內容的 SHA-256。
+
+錯誤：
+
+- VALIDATION_ERROR // 指紋格式不符
+- INVALID_MODEL // 內容不是兩張表，或內容與指紋不符
+
+---
+
+### `POST /api/v2/slices/{job_id}/stored-models`
+
+讓工作使用模型存放區的模型，每個模型附上位置矩陣。多個模型依序合成一盤。
 
 錯誤：
 
 - JOB_NOT_FOUND
-- MODEL_NOT_FOUND // source 檔案不存在，或 source_file 指向該 job 的 output/、input/ 之外
-- INTERNAL_ERROR
+- VALIDATION_ERROR // 指紋或矩陣格式不符
+- MISSING_BODY // 清單是空的
+- MODEL_NOT_FOUND // 存放區沒有這個模型（訊息列出缺的指紋），畫面補傳後重送
+
+---
+
+### `POST /api/v2/auto-process`
+
+一鍵處理整串：一個工作、佔一個排隊位置。進度由 `GET /slices/{jobId}` 的 `autoProcess` 回報。
+
+錯誤：
+
+- MISSING_BODY // 清單是空的
+- VALIDATION_ERROR
+- MODEL_NOT_FOUND // 存放區沒有清單內的模型
+
+每個模型自己的失敗寫在 `autoProcess.items[].code`，不讓整串失敗。
+
+---
+
+### `POST /api/v2/auto-process/{job_id}/items/{index}/placement`
+
+畫面回報第 index 個模型轉正落地後的位置，該模型隨即開始處理。
+
+錯誤：
+
+- JOB_NOT_FOUND
+- VALIDATION_ERROR // 這個模型目前不在等位置
+- MODEL_NOT_FOUND
+- SUPPORT_PARAM_INVALID 等設定檢查錯誤（與 `PUT /config` 相同）
 
 ---
 
@@ -329,7 +379,7 @@ hand-maintained prose and is left untouched by --write. -->
 
 執行完整 ortho 處理 pipeline（背景執行）。包含 hollow → extend → align → hex grid → drain holes → 多次 boolean 共約 10 個步驟。
 
-完成後可透過 `GET /api/jobs/{job_id}/ortho_result.stl` 下載。進度可透過 `GET /api/v2/slices/{job_id}` 的 `orthoProgress` 欄位追蹤。
+完成後可透過 `GET /api/jobs/{job_id}/ortho_result.imesh`（兩張表，`capabilities` 含 `ortho_result_indexed_v1`）或 `GET /api/jobs/{job_id}/ortho_result.stl`（由兩張表當場轉出，給舊版畫面）下載。進度可透過 `GET /api/v2/slices/{job_id}` 的 `orthoProgress` 欄位追蹤。
 
 錯誤：
 

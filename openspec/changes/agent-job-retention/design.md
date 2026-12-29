@@ -4,7 +4,8 @@
 - 工作有三種存在方式：只在 `_pending_jobs`（記憶體，還沒有資料夾）、兩者都有（例如產生支撐之後）、只有資料夾（已執行）。
 - `_pending_jobs` 的項目只在 `execute`／`ortho-process` 時移除。產生支撐的工作會一直留到 agent 重啟，而 agent 常駐在系統匣，可能連續執行數週。
 - 啟動時 `interrupt_unfinished_jobs()` 已把上次沒做完的工作標為失敗，所以啟動後磁碟上的 `pending`／`processing` 都屬於這次執行。這會改寫 `status.json`，因此被中斷的工作從重啟時重新計算期限。每個工作只會發生一次，可以接受。
-- 讀取工作的路由有兩組：`/api/v2/slices/{job_id}…` 與 `/api/jobs/{job_id}…`（後者用來下載結果檔，直接註冊在 `app` 上）。
+- 使用工作編號的路由有三組：`/api/v2/slices/{job_id}…`、`/api/v2/auto-process/{job_id}…`（一鍵處理）與 `/api/jobs/{job_id}…`（下載結果檔，直接註冊在 `app` 上）。
+- 模型存放區（`JOBS_DIR/.model_store`）有自己的 14 天清除，不屬於本 change。兩者共用 `config.KEEP_DAYS`。
 
 ## Goals / Non-Goals
 
@@ -22,8 +23,8 @@
 
 最後使用時間取資料夾與 `status.json` 的 mtime 較新者。每次收到帶有工作編號的請求時，更新該資料夾的 mtime；同一個工作 10 分鐘內最多更新一次，避免輪詢狀態時不斷寫入。
 
-- 在一個地方處理兩組路由（依請求路徑取出編號的 middleware），不在每個端點各加一行，之後新增端點也不會漏掉。`use-model-from/{source_job_id}` 的來源工作也要更新。
-- middleware 在端點之前執行，不能依賴端點的檢查。取出的編號（含 `source_job_id`）必須先符合工作編號格式（`JOB_ID_RE`）才可組成路徑，否則 `..%5C` 這類編號在 Windows 上會指到 `JOBS_DIR` 以外。格式不符時不更新，請求照常交給端點處理。
+- 在一個地方處理三組路由（依請求路徑取出編號的 middleware），不在每個端點各加一行，之後新增端點也不會漏掉。
+- middleware 在端點之前執行，不能依賴端點的檢查。取出的編號必須先符合工作編號格式（`JOB_ID_RE`）才可組成路徑，否則 `..%5C` 這類編號在 Windows 上會指到 `JOBS_DIR` 以外。格式不符時不更新，請求照常交給端點處理。
 - 更新 mtime 失敗時只記 WARNING，不影響該請求。
 - `POST /api/v2/boolean` 的 `parent_job_id` 在表單裡，middleware 看不到。由該端點呼叫同一個更新函式，規則相同。
 - 只更新已存在的資料夾，不可因此建立資料夾：`job_exists()` 以資料夾是否存在為準。
@@ -43,6 +44,8 @@
 沒有 `status.json` 或內容損毀的資料夾，只看資料夾的 mtime。名稱不符合工作編號格式的項目一律不動，`.trash-*` 除外（D4）。
 
 布林運算不經過引擎佇列，執行中靠 `processing` 狀態保護。目前過程中拋出例外時狀態不會更新，工作會停在 `processing`，要到重啟後才能清除。本 change 讓該端點在例外時寫入 `failed`，回給呼叫端的錯誤不變。
+
+一鍵處理的每個模型各有一個工作，其資料夾在位置送達時建立。若該請求隨後被拒絕，或等待時間已過，就沒有任何東西會執行它，資料夾會停在 `pending`。本 change 在這兩種情況把該工作標為 `failed`。被取消的工作由佇列標為 `failed`（`JOB_CANCELLED`），之後照一般規則到期。
 
 ### D4：先改名再刪除
 

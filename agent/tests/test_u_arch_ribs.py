@@ -209,7 +209,7 @@ def test_u_arch_model_gets_ribs_from_a_hollow_with_no_closing(tmp_path, monkeypa
     status = json.loads((job_dir / "status.json").read_text())
     assert status["status"] == "completed", status
     assert seen == {"closing": 0.0, "thickness": 3.0}
-    result = load_trimesh(job_dir / "output" / "ortho_result.stl")
+    result = load_trimesh(job_dir / "output" / "ortho_result.imesh")
     model = _model()
     assert result.volume < model.volume - 1000.0      # hollowed, not returned as it was
     assert len(result.split(only_watertight=False)) == 1
@@ -229,8 +229,8 @@ def test_u_arch_model_is_kept_as_it_was_when_it_cannot_be_hollowed(tmp_path, mon
 
     status = json.loads((job_dir / "status.json").read_text())
     assert status["status"] == "completed"
-    result = (job_dir / "output" / "ortho_result.stl").read_bytes()
-    assert result == (job_dir / "input" / "model_clean.stl").read_bytes()
+    result = (job_dir / "output" / "ortho_result.imesh").read_bytes()
+    assert result == (job_dir / "input" / "model_clean.imesh").read_bytes()
 
 
 def test_u_arch_model_is_kept_as_it_was_when_ribs_cannot_be_built(tmp_path, monkeypatch):
@@ -251,5 +251,5 @@ def test_u_arch_model_is_kept_as_it_was_when_ribs_cannot_be_built(tmp_path, monk
 
     status = json.loads((job_dir / "status.json").read_text())
     assert status["status"] == "completed"
-    result = (job_dir / "output" / "ortho_result.stl").read_bytes()
-    assert result == (job_dir / "input" / "model_clean.stl").read_bytes()
+    result = (job_dir / "output" / "ortho_result.imesh").read_bytes()
+    assert result == (job_dir / "input" / "model_clean.imesh").read_bytes()

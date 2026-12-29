@@ -17,9 +17,9 @@ import trimesh
 from fastapi import BackgroundTasks, UploadFile
 from fastapi.testclient import TestClient
 
-from agent import api_v2, config, jobs, main
+from agent import api_v2, auto_process, config, jobs, main, model_store
 from agent.engine_job_queue import get_engine_job_queue
-from agent.errors import APIError
+from agent.errors import APIError, model_not_found
 from agent.job_usage import job_ids_in_path
 from agent.models import JobStatus
 
@@ -181,9 +181,14 @@ class TestWhatIsRemoved:
         spool = _spool("someone")
         loose = store / "looks-like-an-id"
         loose.write_bytes(b"a file, not a folder")
-        for path in (named, spool.parent, loose):
+        # The model store ages its own files.
+        stored = store / model_store.STORE_DIR.name / "model.imesh"
+        stored.parent.mkdir()
+        stored.write_bytes(b"model")
+        for path in (named, spool.parent, loose, stored.parent):
             _age(path, 400)
         assert _sweep() == 0
+        assert stored.is_file()
         assert named.is_dir() and spool.is_file() and loose.is_file()
 
 
@@ -203,7 +208,7 @@ class TestBusyJobs:
             gate = asyncio.Event()
             queue = get_engine_job_queue()
             tasks = [asyncio.create_task(queue.run(j, gate.wait)) for j in ("running", "waiting")]
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
             assert queue.snapshot() == {
                 "running_job_id": "running",
                 "pending_job_ids": ["waiting"],
@@ -216,6 +221,55 @@ class TestBusyJobs:
         assert asyncio.run(scenario()) == 0
         assert all(p.exists() for p in paths)
         assert set(api_v2._pending_jobs) == {"running", "waiting"}
+
+
+    def test_cancelled_job_expires_like_any_other(self, store):
+        path = _job("cancelled", days=0, status=JobStatus.PROCESSING)
+
+        async def scenario():
+            queue = get_engine_job_queue()
+            run = asyncio.create_task(queue.run("cancelled", asyncio.Event().wait))
+            await asyncio.sleep(0.01)
+            assert await queue.cancel("cancelled")
+            await run
+
+        asyncio.run(scenario())
+        _age(path, 15)
+        assert _sweep() == 1 and not path.exists()
+
+    @pytest.mark.parametrize("too_late", [False, True])
+    def test_one_click_model_that_never_ran_can_expire(self, store, monkeypatch, too_late):
+        """Its folder is made before the placement is accepted; left "pending"
+        with nothing to run it, it would be kept until the next restart."""
+
+        async def scenario():
+            item = auto_process._Item(id="m", key="k", orient=None, state="awaiting_placement")
+            item.placed = asyncio.get_running_loop().create_future()
+            batch = auto_process._Batch(
+                kind="ortho", config={}, ortho=auto_process.V2OrthoProcessRequest(), items=[item]
+            )
+
+            async def prepare(job_id, pending):
+                jobs.create_job(job_id)
+                if too_late:
+                    item.placed.cancel()
+                else:
+                    raise model_not_found("gone")
+
+            monkeypatch.setattr(auto_process, "_batches", {"run": batch})
+            monkeypatch.setattr(api_v2, "_stored_models", lambda models: None)
+            monkeypatch.setattr(api_v2, "_prepare_ortho_job", prepare)
+            with pytest.raises(APIError) as excinfo:
+                await auto_process.place_item("run", 0, auto_process.PlacementRequest(matrix=[]))
+            if not too_late:
+                item.placed.exception()  # seen, so asyncio does not complain
+            return excinfo.value.code
+
+        assert asyncio.run(scenario()) == ("VALIDATION_ERROR" if too_late else "MODEL_NOT_FOUND")
+        [path] = store.iterdir()
+        assert jobs.read_job_status(path.name)["status"] == "failed"
+        _age(path, 15)
+        assert _sweep() == 1 and not path.exists()
 
 
 class TestPendingJobs:
@@ -344,7 +398,8 @@ class TestUsage:
         [
             ("/api/v2/slices/a", ["a"]),
             ("/api/v2/slices/a/preview.zip", ["a"]),
-            ("/api/v2/slices/a/use-model-from/b", ["a", "b"]),
+            ("/api/v2/auto-process/a/items/0/placement", ["a"]),
+            ("/api/v2/auto-process", []),
             ("/api/jobs/a/boolean.stl", ["a"]),
             ("/api/v2/slices", []),
             ("/api/v2/slices/", []),
@@ -362,15 +417,6 @@ class TestUsage:
         client.get(url.format("used"))
         assert time.time() - path.stat().st_mtime < 60
         assert _sweep() == 0 and path.exists()
-
-    def test_source_of_use_model_from(self, client):
-        source = _job("source")
-        _pending("target", idle_days=0)
-        response = client.post(
-            "/api/v2/slices/target/use-model-from/source?source_file=model_boolean_union.stl"
-        )
-        assert response.status_code == 200
-        assert time.time() - source.stat().st_mtime < 60
 
     def test_at_most_once_in_ten_minutes(self, store):
         path = _job("a")
@@ -394,7 +440,7 @@ class TestUsage:
         before = [p.stat().st_mtime for p in (secret, store.parent, store)]
         client.get(f"/api/v2/slices/{bad}")
         client.get(f"/api/jobs/{bad}/boolean.stl")
-        client.post(f"/api/v2/slices/x/use-model-from/{bad}")
+        client.post(f"/api/v2/auto-process/{bad}/items/0/skip")
         jobs.touch_job("..\\secret")
         jobs.touch_job("../secret")
         assert [p.stat().st_mtime for p in (secret, store.parent, store)] == before
@@ -425,6 +471,7 @@ class TestBoolean:
             Path(output).write_bytes(b"result")
             return True, None, None
 
+        monkeypatch.setenv("AGENT_COMPUTE_INLINE", "1")  # or the fake is not seen
         monkeypatch.setattr("agent.sla_operations.boolean_operation", fake)
 
     def test_parent_counts_as_used(self, client):
