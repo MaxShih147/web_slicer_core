@@ -10,7 +10,6 @@ import io
 import json
 import logging
 import math
-import re
 import shutil
 import time
 import traceback as tb
@@ -61,6 +60,7 @@ from . import profiling
 from .jobs import (
     create_job,
     create_job_id,
+    delete_trash,
     get_drain_holes_path,
     get_hollow_mesh_path,
     get_input_model_path,
@@ -68,6 +68,12 @@ from .jobs import (
     get_job_progress,
     get_support_points_path,
     job_exists,
+    job_folder_expired,
+    job_in_engine_queue,
+    list_job_ids,
+    list_trash,
+    move_job_to_trash,
+    touch_job,
     read_job_status,
     run_slicing,
     run_support_generation,
@@ -265,22 +271,6 @@ _prz_sessions: Dict[str, Tuple["PrzFile", float]] = {}
 # ============================================================================
 # Helpers
 # ============================================================================
-
-# A job id is a server generated token (see create_job_id), never something a
-# caller invents, so anything outside this alphabet is a probe rather than a
-# typo. The characters that matter are the ones missing: dot, slash and
-# BACKSLASH. Backslash is not a URL path separator, so "..%5Csecret" survives
-# routing as a single path segment - and then Windows treats it as a directory
-# separator, turning JOBS_DIR / job_id into a path outside the job store.
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
-def _require_safe_job_id(job_id: str) -> str:
-    """Reject a job id that could reach outside the job store."""
-    if not _JOB_ID_RE.match(job_id):
-        raise job_not_found(job_id)
-    return job_id
-
 
 def _require_pending(job_id: str) -> dict:
     """Return pending job dict, or raise JOB_NOT_FOUND / JOB_ALREADY_EXECUTED."""
@@ -699,6 +689,78 @@ async def pending_job_spool_loop() -> None:
             await _spool_idle_pending_jobs()
         except Exception:
             logger.warning("Pending job spool scan failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Job retention (agent-job-retention D3-D5)
+# ---------------------------------------------------------------------------
+
+_RETENTION_FIRST_RUN_SEC = 60
+_RETENTION_INTERVAL_SEC = 6 * 3600
+
+
+def _claim_expired_job(job_id: str, retention_sec: float) -> Tuple[bool, Optional[Path]]:
+    """Make an expired job stop existing: (claimed, folder left to delete).
+
+    Must stay free of awaits: nothing may use the job between the checks and
+    the rename. The folder goes first, so a rename that fails leaves the whole
+    job in place instead of a folder without its pending entry.
+    """
+    if job_in_engine_queue(job_id):
+        return False, None
+    pending = _pending_jobs.get(job_id)
+    if pending is not None:
+        # Monotonic, unlike the folder's mtime: the two are judged separately.
+        last = pending.setdefault("last_access", time.monotonic())
+        if time.monotonic() - last <= retention_sec:
+            return False, None
+
+    trash = None
+    if job_exists(job_id):
+        if not job_folder_expired(job_id, retention_sec, submitted=pending is None):
+            return False, None
+        try:
+            trash = move_job_to_trash(job_id)
+        except OSError as exc:
+            logger.warning("Could not remove expired job %s, will retry: %s", job_id, exc)
+            return False, None
+    elif pending is None:
+        return False, None
+
+    if pending is not None:
+        del _pending_jobs[job_id]
+        _discard_spool(job_id)
+    return True, trash
+
+
+async def remove_expired_jobs(retention_sec: float) -> int:
+    """Remove every job unused for longer than *retention_sec*; returns how many."""
+    for trash in list_trash():
+        await asyncio.to_thread(delete_trash, trash)
+
+    removed = 0
+    for job_id in dict.fromkeys([*list_job_ids(), *_pending_jobs]):
+        try:
+            claimed, trash = _claim_expired_job(job_id, retention_sec)
+            if claimed and (trash is None or await asyncio.to_thread(delete_trash, trash)):
+                removed += 1
+        except Exception:
+            logger.warning("Could not remove expired job %s", job_id, exc_info=True)
+        await asyncio.sleep(0)  # let requests in between jobs
+    if removed:
+        logger.info("Removed %d expired job(s)", removed)
+    return removed
+
+
+async def job_retention_loop(retention_sec: float) -> None:
+    """Background task started from main.lifespan unless retention is off."""
+    await asyncio.sleep(_RETENTION_FIRST_RUN_SEC)
+    while True:
+        try:
+            await remove_expired_jobs(retention_sec)
+        except Exception:
+            logger.warning("Job retention round failed", exc_info=True)
+        await asyncio.sleep(_RETENTION_INTERVAL_SEC)
 
 
 # Derived from agent/error_codes.py + agent/errors.py at import time — no
@@ -1380,8 +1442,6 @@ async def get_support_points(job_id: str):
     and all. Re-encoding here would risk moving a float in the last digit and
     silently breaking the round trip.
     """
-    _require_safe_job_id(job_id)
-
     if not job_exists(job_id):
         raise job_not_found(job_id)
 
@@ -1991,6 +2051,22 @@ async def boolean_operation_endpoint(
 _boolean_step_counter = 0
 
 
+def _mark_boolean_failed(job_id: Optional[str], exc: Exception) -> None:
+    """Never leave a boolean job "processing": retention would skip it for ever.
+
+    Must not raise, so the caller still reports the original error.
+    """
+    if job_id is None or not job_exists(job_id):
+        return
+    try:
+        if isinstance(exc, APIError):  # past its limit, or the caller left: say which
+            write_job_status(job_id, JobStatus.FAILED, error=exc.message, error_code=exc.code)
+        else:
+            write_job_status(job_id, JobStatus.FAILED, error=str(exc))
+    except Exception:
+        logger.warning("Could not mark boolean job %s as failed", job_id, exc_info=True)
+
+
 async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None, http=None):
     global _boolean_step_counter
     _boolean_step_counter += 1
@@ -2021,6 +2097,11 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
         INDEXED_SUFFIX if is_indexed_mesh(c) else ".stl" for c in (mesh_a_content, mesh_b_content)
     )
 
+    # The parent's id is in the form, out of JobUsageMiddleware's sight.
+    if parent_job_id:
+        touch_job(parent_job_id)
+
+    job_id = None
     try:
         job_id = create_job_id()
         job_dir = create_job(job_id)
@@ -2043,10 +2124,11 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
             shutil.copy2(mesh_b_path, debug_dir / f"step{step}_{operation}_inputB{suffix_b}")
 
         result = await _for_caller(http, perform_boolean(job_dir, mesh_a_path, mesh_b_path, bool_op))
-    except APIError as exc:  # past its limit, or the caller left: the job says which
-        write_job_status(job_id, JobStatus.FAILED, error=exc.message, error_code=exc.code)
+    except APIError as exc:
+        _mark_boolean_failed(job_id, exc)
         raise
     except Exception as exc:
+        _mark_boolean_failed(job_id, exc)
         raise internal_error(str(exc))
 
     if not result.success:
@@ -2055,10 +2137,14 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
             raise boolean_invalid_mesh()
         raise boolean_failed(result.error)
 
-    if debug_dir and result.boolean_mesh_path and result.boolean_mesh_path.exists():
-        shutil.copy2(result.boolean_mesh_path, debug_dir / f"step{step}_{operation}_output{suffix_a}")
+    try:
+        if debug_dir and result.boolean_mesh_path and result.boolean_mesh_path.exists():
+            shutil.copy2(result.boolean_mesh_path, debug_dir / f"step{step}_{operation}_output{suffix_a}")
 
-    write_job_status(job_id, JobStatus.COMPLETED)
+        write_job_status(job_id, JobStatus.COMPLETED)
+    except Exception as exc:
+        _mark_boolean_failed(job_id, exc)
+        raise
 
     return V2Response(
         success=True,

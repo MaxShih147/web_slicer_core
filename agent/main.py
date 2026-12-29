@@ -15,7 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from . import compute_process
-from .config import HOST, PORT, SLICER_ENGINE_CLI, TLS_CERT_PATH, TLS_KEY_PATH
+from .config import (
+    HOST,
+    PORT,
+    SLICER_ENGINE_CLI,
+    TLS_CERT_PATH,
+    TLS_KEY_PATH,
+    job_retention_hours,
+)
 from .models import JobCreateResponse, JobStatus, JobStatusResponse, SLAConfig
 from .jobs import (
     interrupt_unfinished_jobs,
@@ -41,9 +48,11 @@ from .api_v2 import (
     prz_session_cleanup_loop,
     pending_job_spool_loop,
     clear_pending_spool,
+    job_retention_loop,
 )
 from . import auto_process, model_store, power_throttling
 from .cors import cors_origins as _cors_origins, enable_cors as _enable_cors, cors_headers_for_request
+from .job_usage import JobUsageMiddleware
 from .origin_write_guard import OriginWriteGuardMiddleware
 from .errors import file_not_found, job_not_found
 from .stl_io import INDEXED_SUFFIX, indexed_to_stl_bytes
@@ -95,11 +104,20 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).warning("Could not mark unfinished jobs", exc_info=True)
     spool_task = asyncio.create_task(pending_job_spool_loop())
+    # agent-job-retention D5, D6: off unless configured or run by the Launcher.
+    retention_hours = job_retention_hours()
+    retention_task = (
+        asyncio.create_task(job_retention_loop(retention_hours * 3600))
+        if retention_hours is not None
+        else None
+    )
     store_task = asyncio.create_task(_model_store_purge_loop())
     yield
     cleanup_task.cancel()
     spool_task.cancel()
     store_task.cancel()
+    if retention_task is not None:
+        retention_task.cancel()
 
 
 async def _model_store_purge_loop() -> None:
@@ -120,6 +138,10 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+# Added first so it is innermost: requests the Origin guard refuses and CORS
+# preflights do not count as using a job.
+app.add_middleware(JobUsageMiddleware)
 
 # CORS: allowlist lives in agent.cors (shared with Origin write guard).
 if _enable_cors:

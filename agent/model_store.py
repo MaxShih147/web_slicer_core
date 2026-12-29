@@ -20,7 +20,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .config import JOBS_DIR
+from .config import JOBS_DIR, KEEP_DAYS  # KEEP_DAYS: a model nobody asked for goes after this
 from .stl_io import (
     INDEXED_SUFFIX,
     _FACE_DTYPE,
@@ -31,9 +31,6 @@ from .stl_io import (
 logger = logging.getLogger(__name__)
 
 STORE_DIR = JOBS_DIR / ".model_store"  # "." is not a job-id character
-# How long a model nobody asked for is kept. The same number of days job data
-# is to be kept for (task 7), written once.
-KEEP_DAYS = 14
 
 _KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHUNK = 4 * 1024 * 1024

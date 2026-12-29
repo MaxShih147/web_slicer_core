@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import uuid
@@ -17,7 +18,8 @@ from typing import Dict, Optional, Sequence
 
 from . import profiling
 from .config import JOBS_DIR, SLA_ENGINE_CLI, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
-from .engine_job_queue import note_asked, serialized_engine_job
+from .engine_job_queue import get_engine_job_queue, note_asked, serialized_engine_job
+from .errors import job_not_found
 from .power_throttling import disable_for_child
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
 from .preview_scale import preview_scale_for
@@ -239,8 +241,24 @@ def create_job_id() -> str:
 
 
 
+# A job id is a server generated token (see create_job_id), never something a
+# caller invents, so anything outside this alphabet is a probe rather than a
+# typo. The characters that matter are the ones missing: dot, slash and
+# BACKSLASH. Backslash is not a URL path separator, so "..%5Csecret" survives
+# routing as a single path segment - and then Windows treats it as a directory
+# separator, turning JOBS_DIR / job_id into a path outside the job store.
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
 def get_job_dir(job_id: str) -> Path:
-    """Get the directory for a job."""
+    """Get the directory for a job.
+
+    Every path into the job store is built here, so this is where a malformed
+    id is stopped: it raises JOB_NOT_FOUND. fullmatch, because "$" alone lets a
+    trailing newline through.
+    """
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise job_not_found(job_id)
     return JOBS_DIR / job_id
 
 
@@ -250,8 +268,8 @@ def get_job_status_file(job_id: str) -> Path:
 
 
 def job_exists(job_id: str) -> bool:
-    """Check if a job exists."""
-    return get_job_dir(job_id).exists()
+    """Check if a job exists. A malformed id is simply an unknown job."""
+    return JOB_ID_RE.fullmatch(job_id) is not None and get_job_dir(job_id).exists()
 
 
 def read_job_status(job_id: str) -> dict:
@@ -375,6 +393,113 @@ def interrupt_unfinished_jobs() -> int:
         except (OSError, ValueError, AttributeError) as exc:
             logger.warning("Could not check job status %s: %s", status_file, exc)
     return marked
+
+
+# --- Job retention (agent-job-retention) ----------------------------------
+# A job's last use is the newer of its folder's and its status.json's mtime.
+# Requests refresh the folder's (job_usage.JobUsageMiddleware); api_v2 drives
+# the removal because it owns the table of pending jobs.
+
+_TOUCH_INTERVAL_SEC = 600.0
+_TRASH_PREFIX = ".trash-"  # "." is not a job-id character
+
+
+def touch_job(job_id: str) -> None:
+    """Record that a job was used, at most once per 10 minutes. Never raises.
+
+    Takes ids straight from a request, so it checks the format itself. Never
+    creates the folder: job_exists() is "the folder exists".
+    """
+    if not JOB_ID_RE.fullmatch(job_id):
+        return
+    job_dir = get_job_dir(job_id)
+    try:
+        info = job_dir.stat()
+        if not stat.S_ISDIR(info.st_mode):
+            return
+        # A time in the future (the clock was changed) is corrected as well.
+        if not 0 <= time.time() - info.st_mtime < _TOUCH_INTERVAL_SEC:
+            os.utime(job_dir)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("Could not record the use of job %s: %s", job_id, exc)
+
+
+def list_job_ids() -> list[str]:
+    """Ids of the job folders directly under JOBS_DIR; anything else is left out."""
+    with os.scandir(JOBS_DIR) as entries:
+        return [
+            entry.name
+            for entry in entries
+            if JOB_ID_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False)
+        ]
+
+
+def job_in_engine_queue(job_id: str) -> bool:
+    queued = get_engine_job_queue().snapshot()
+    return job_id == queued["running_job_id"] or job_id in queued["pending_job_ids"]
+
+
+def job_folder_expired(job_id: str, retention_sec: float, *, submitted: bool) -> bool:
+    """Whether a job's folder is past retention and may go (design D3).
+
+    ``submitted``: the job is no longer in the pending table, so a status of
+    pending / processing means its work is still to come. When in doubt (the
+    status cannot be read right now) the answer is no.
+    """
+    oldest_kept = time.time() - retention_sec
+    try:
+        if get_job_dir(job_id).stat().st_mtime >= oldest_kept:
+            return False
+        status_file = get_job_status_file(job_id)
+        try:
+            data = json.loads(status_file.read_bytes())
+        except (FileNotFoundError, ValueError):
+            return True  # missing or corrupt: the folder's time decides
+        if not isinstance(data, dict):
+            return True
+        if submitted and data.get("status") in (
+            JobStatus.PENDING.value,
+            JobStatus.PROCESSING.value,
+        ):
+            return False
+        return status_file.stat().st_mtime < oldest_kept
+    except OSError as exc:
+        logger.warning("Could not check job %s for removal: %s", job_id, exc)
+        return False
+
+
+def move_job_to_trash(job_id: str) -> Path:
+    """Rename a job's folder so the id stops existing at once (design D4).
+
+    Raises OSError when it cannot, e.g. on Windows while a file in it is open.
+    """
+    trash = JOBS_DIR / f"{_TRASH_PREFIX}{job_id}"
+    os.rename(get_job_dir(job_id), trash)
+    return trash
+
+
+def delete_trash(trash: Path) -> bool:
+    """Delete a renamed job folder. Blocking: call it in a thread."""
+    try:
+        shutil.rmtree(trash)
+        return True
+    except OSError as exc:
+        logger.warning("Could not delete %s, will retry: %s", trash.name, exc)
+        return False
+
+
+def list_trash() -> list[Path]:
+    """Folders an earlier round renamed but could not delete."""
+    with os.scandir(JOBS_DIR) as entries:
+        return [
+            Path(entry.path)
+            for entry in entries
+            if entry.name.startswith(_TRASH_PREFIX)
+            and JOB_ID_RE.fullmatch(entry.name[len(_TRASH_PREFIX):])
+            and entry.is_dir(follow_symlinks=False)
+        ]
 
 
 def _load_prz_config(job_dir: Path) -> Optional[dict]:

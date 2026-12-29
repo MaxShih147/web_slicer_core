@@ -227,9 +227,9 @@ async def place_item(job_id: str, index: int, request: PlacementRequest):
     if item.state != "awaiting_placement" or item.placed is None or item.placed.done():
         raise validation_error(f"model {index} is not waiting to be placed")
 
+    child = create_job_id()
     try:
         stored = api_v2._stored_models([V2StoredModel(key=item.key, matrix=request.matrix)])
-        child = create_job_id()
         pending = {
             "config": {**batch.config, **request.config},
             "models": [{"id": "stored_0", "type": "stored", "stored": stored}],
@@ -250,12 +250,16 @@ async def place_item(job_id: str, index: int, request: PlacementRequest):
             async def run() -> None:
                 await run_ortho_pipeline.__wrapped__(child, **api_v2._ortho_params(batch.ortho))
     except APIError as exc:
+        # Its folder may exist by now. Nothing will run it, and left "pending"
+        # it would never be removed (agent-job-retention).
+        mark_job_cancelled(child, exc.message)
         if not item.placed.done():
             item.placed.set_exception(exc)
         raise
 
     item.job_id = child
     if item.placed.done():  # the wait ran out while the model was being written
+        mark_job_cancelled(child, "The model was placed too late")
         raise validation_error(f"model {index} is not waiting to be placed")
     item.placed.set_result(run)
     return V2Response(success=True, message="Model placed", data={"jobId": child})
