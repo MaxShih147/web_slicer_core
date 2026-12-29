@@ -1,13 +1,35 @@
 """Configuration for the web_slicer_core agent."""
 
+import math
 import os
 from pathlib import Path
+from typing import Optional
 
 # Base paths
 AGENT_DIR = Path(__file__).parent
 REPO_ROOT = AGENT_DIR.parent
 # Use BUNDLE_JOBS_DIR when set by Bundle Launcher (packaged Windows/macOS) so jobs dir is user-writable; otherwise use agent dir (dev or standalone).
 JOBS_DIR = Path(os.getenv("BUNDLE_JOBS_DIR", str(AGENT_DIR / "jobs")))
+
+# Job retention (agent-job-retention D6): 14 days in packaged builds.
+_BUNDLED_RETENTION_HOURS = 336.0
+
+
+def job_retention_hours() -> Optional[float]:
+    """Hours an unused job is kept, or None when nothing may be removed.
+
+    AGENT_JOB_RETENTION_HOURS wins when it is a finite number >= 0 (0 turns
+    removal off). Otherwise only a Launcher-provided jobs folder is cleaned, so
+    running from source never deletes a developer's jobs.
+    """
+    try:
+        hours = float(os.getenv("AGENT_JOB_RETENTION_HOURS", ""))
+    except ValueError:
+        hours = math.nan
+    if math.isfinite(hours) and hours >= 0:
+        return hours or None
+    return _BUNDLED_RETENTION_HOURS if os.getenv("BUNDLE_JOBS_DIR") else None
+
 
 # Slicer engine CLI path (naming-manifest: SLICER_ENGINE_BIN).
 import sys
