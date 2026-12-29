@@ -218,6 +218,6 @@ def test_empty_result(tmp_path):
     assert boolean_operation(pa, pb, BooleanOperation.INTERSECTION, out) == (
         False,
         "Boolean operation resulted in empty mesh",
-        None,
+        "BOOLEAN_EMPTY_RESULT",
     )
     assert not out.exists()

@@ -12,8 +12,8 @@ Decision order (first match wins):
 
     Step 0  output hits the point/model mismatch marker
                                                     -> FAILED + SUPPORT_POINTS_MODEL_MISMATCH
-    Step 1  stderr hits a known validate() error   -> FAILED + specific code
-            stderr hits a non-support validate error-> FAILED + fallback
+    Step 1  output hits a rule of ENGINE_RULES      -> FAILED + specific code
+            ... marked fallback_by_design           -> FAILED + fallback
     Step 2  stdout/stderr hits model-out-of-bounds  -> FAILED + MODEL_OUT_OF_BOUNDS
     Step 3  stdout hits a "no real supports" marker -> COMPLETED + SUPPORT_NOT_NEEDED
     Step 4  stdout hits a "has supports" marker      -> COMPLETED + has_support_mesh
@@ -74,19 +74,6 @@ VALIDATE_CODE_MAP = (
     ("Invalid Head penetration", "SUPPORT_HEAD_PENETRATION_INVALID"),
     ("Invalid pinhead diameter", "SUPPORT_HEAD_TOO_WIDE"),
 )
-
-# validate() errors that are genuine failures but not support-specific. Matched
-# at Step 1 (before the stdout markers) so a validate failure always wins over a
-# stray marker, per the "Step 1 first" ordering. They route to the fallback code.
-#
-# "Disabling the 'Use tilt' function" moved to ENGINE_RULES as an explicit
-# fallback_by_design=True row (Task 2.4) — the Step 1 `find_code()` call above
-# now catches it, so it is removed from here rather than kept as a second,
-# driftable copy. The exposition message stays local: it is genuinely
-# support-flow-only behavior (the slice flow has its own specific
-# EXPOSURE_TIME_OUT_OF_RANGE code for the same string), and this change's
-# scope is limited to the one marker Task 2.4 named.
-NONSPECIFIC_VALIDATE_MARKERS = ("xposition time is out of printer profile bounds",)
 
 # ─── Step 2: model placement failure (printed on stdout) ──────────────────────
 OUT_OF_BOUNDS_MARKER = "no object is fully inside the print volume"
@@ -179,16 +166,6 @@ def _classify(
             error_code=FALLBACK_CODE,
             detail=_raw_appendix(out, err),
         )
-    for needle in NONSPECIFIC_VALIDATE_MARKERS:
-        if needle in err:
-            # Attributed to the fallback code, so the debug appendix MUST carry
-            # BOTH raw streams (spec: "失敗時原始輸出可供除錯"), consistent with
-            # every other SUPPORT_GENERATION_FAILED path below.
-            return SupportClassification(
-                status=JobStatus.FAILED,
-                error_code=FALLBACK_CODE,
-                detail=_raw_appendix(out, err),
-            )
 
     # ── Step 2: model out of bounds (marker on stdout; scan stderr too) ───────
     if (OUT_OF_BOUNDS_CODE in declared

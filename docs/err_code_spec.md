@@ -39,10 +39,17 @@ hand-maintained prose and is left untouched by --write. -->
 | `INVALID_MODEL` | 422 | false | STL 內容損壞、格式無效、或幾何載入失敗 |
 | `FILE_NOT_FOUND` | 404 | false | 輸出檔案不存在（job 完成但檔案遺失） |
 | `BOOLEAN_FAILED` | 422 | false | Boolean 幾何計算失敗（non-manifold、self-intersecting 等） |
-| `BOOLEAN_INVALID_MESH` | 422 | false | Boolean 運算前偵測到模型網格本身含幾何錯誤（如 non-manifold），無法處理 |
+| `BOOLEAN_INVALID_MESH` | 422 | false | Boolean 運算前偵測到主模型（mesh_a）的網格含幾何錯誤（如 non-manifold），無法處理 |
+| `BOOLEAN_TOOL_MESH_INVALID` | 422 | false | Boolean 運算前偵測到第二個模型（mesh_b，例如文字或加強桿）的網格含幾何錯誤，主模型正常 |
+| `BOOLEAN_EMPTY_RESULT` | 422 | false | Boolean 運算完成，但結果沒有剩餘任何面 |
 | `NO_DRAIN_HOLES` | 422 | false | 在目前幾何中找不到可放置 drain hole 的 wall edge |
 | `NO_HEX_GRID_CELLS` | 422 | false | Hex grid 演算法未產生任何 cell，參數可能超出 hollow mesh 範圍 |
-| `HOLLOW_GENERATION_FAILED` | 422 | false | 切片引擎無法產生 hollow interior mesh（幾何太薄、太複雜等） |
+| `HOLLOW_GENERATION_FAILED` | 422 | false | 切片引擎無法產生 hollow interior mesh，且原因不是模型太薄或不封閉 |
+| `HOLLOW_MODEL_TOO_THIN` | 422 | false | 模型封閉，但在目前壁厚下內部沒有空間可以挖空 |
+| `HOLLOW_INVALID_MESH` | 422 | false | 模型不封閉（有破洞），引擎無法挖空 |
+| `BASE_BOUNDARY_NOT_FOUND` | 422 | false | 模型沒有開口，找不到底座邊界 |
+| `BASE_BOUNDARY_LOST_AFTER_ORIENT` | 422 | false | 模型轉正並合併頂點後，開口太小而消失 |
+| `BASE_GENERATION_FAILED` | 422 | false | 底座的平滑或生成失敗，且原因已知（例如邊界是空的、邊界點數不同） |
 | `SUPPORT_HEAD_TOO_WIDE` | 422 | false | 支撐 pinhead 直徑對此幾何無效（`Invalid pinhead diameter`） |
 | `SUPPORT_HEAD_PENETRATION_INVALID` | 422 | false | 支撐 head penetration 值無效（`Invalid Head penetration`） |
 | `SUPPORT_ELEVATION_TOO_LOW` | 422 | false | 物件抬升高度過低，無法產生支撐（`Elevation is too low for object`） |

@@ -26,12 +26,24 @@ class APIError(Exception):
         # existing error response stays byte-for-byte the same.
         self.details = details
         self.trace_id = secrets.token_hex(6)  # 12-char hex
+        # What the caller needs to explain the error, emitted beside traceId.
+        self.context: dict = {}
         super().__init__(message)
+
+    def with_context(self, **context) -> "APIError":
+        """Add ``fields`` / ``values`` / ``reason`` to the response's data.
+
+        Empty ones are left out, never sent as null or [] (same rule as a
+        failed job's status).
+        """
+        self.context.update({k: v for k, v in context.items() if v})
+        return self
 
     def __reduce__(self):
         # Raised in a compute process and re-raised in the agent (compute_process):
         # the default pickling would call APIError(message) and fail.
-        return (APIError, (self.code, self.message, self.http_status, self.retryable, self.details))
+        args = (self.code, self.message, self.http_status, self.retryable, self.details)
+        return (APIError, args, {"context": self.context})
 
     def to_response(self, headers: dict = None) -> JSONResponse:
         data = {
@@ -40,6 +52,7 @@ class APIError(Exception):
         }
         if self.details is not None:
             data["errors"] = self.details
+        data.update(self.context)
         return JSONResponse(
             status_code=self.http_status,
             content={
@@ -50,6 +63,23 @@ class APIError(Exception):
             },
             headers=headers or {},
         )
+
+
+class ProcessingError(RuntimeError):
+    """A geometry step failed for a known reason.
+
+    ``code`` is a registered error code. The step raises it; the endpoint or
+    the job that runs the step reports it. Any other exception stays an
+    unexpected one (INTERNAL_ERROR / JOB_FAILED).
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+    def __reduce__(self):
+        # Crosses from a compute process to the agent, like APIError above.
+        return (ProcessingError, (self.code, str(self)))
 
 
 # ─── factory functions ────────────────────────────────────────────────────────
@@ -157,10 +187,29 @@ def boolean_failed(detail: str = None) -> APIError:
     )
 
 
-def boolean_invalid_mesh() -> APIError:
+def boolean_invalid_mesh(detail: str = None) -> APIError:
     return APIError(
         "BOOLEAN_INVALID_MESH",
-        "The model mesh contains geometry errors and could not be processed.",
+        detail or "The model mesh contains geometry errors and could not be processed.",
+        422,
+        retryable=False,
+    )
+
+
+def boolean_tool_mesh_invalid(detail: str = None) -> APIError:
+    return APIError(
+        "BOOLEAN_TOOL_MESH_INVALID",
+        detail or "The second mesh (text, stabilizer bar, ...) contains geometry errors "
+                  "and could not be processed.",
+        422,
+        retryable=False,
+    )
+
+
+def boolean_empty_result(detail: str = None) -> APIError:
+    return APIError(
+        "BOOLEAN_EMPTY_RESULT",
+        detail or "Boolean operation resulted in empty mesh",
         422,
         retryable=False,
     )
@@ -175,10 +224,10 @@ def no_drain_holes() -> APIError:
     )
 
 
-def no_hex_grid_cells() -> APIError:
+def no_hex_grid_cells(detail: str = None) -> APIError:
     return APIError(
         "NO_HEX_GRID_CELLS",
-        "Hex grid algorithm produced no cells; parameters may exceed hollow mesh bounds",
+        detail or "Hex grid algorithm produced no cells; parameters may exceed hollow mesh bounds",
         422,
         retryable=False,
     )
@@ -188,6 +237,53 @@ def hollow_generation_failed(detail: str = None) -> APIError:
     return APIError(
         "HOLLOW_GENERATION_FAILED",
         detail or "Hollow interior mesh could not be generated",
+        422,
+        retryable=False,
+    )
+
+
+def hollow_model_too_thin(detail: str = None) -> APIError:
+    return APIError(
+        "HOLLOW_MODEL_TOO_THIN",
+        detail or "The model has no interior space left at this wall thickness",
+        422,
+        retryable=False,
+    )
+
+
+def hollow_invalid_mesh(detail: str = None) -> APIError:
+    return APIError(
+        "HOLLOW_INVALID_MESH",
+        detail or "The model is not closed, so it has no interior to hollow",
+        422,
+        retryable=False,
+    )
+
+
+# ─── base generation error codes ──────────────────────────────────────────────
+
+def base_boundary_not_found(detail: str = None) -> APIError:
+    return APIError(
+        "BASE_BOUNDARY_NOT_FOUND",
+        detail or "The model has no open boundary to build a base from",
+        422,
+        retryable=False,
+    )
+
+
+def base_boundary_lost_after_orient(detail: str = None) -> APIError:
+    return APIError(
+        "BASE_BOUNDARY_LOST_AFTER_ORIENT",
+        detail or "The model's opening closed up once the model was oriented",
+        422,
+        retryable=False,
+    )
+
+
+def base_generation_failed(detail: str = None) -> APIError:
+    return APIError(
+        "BASE_GENERATION_FAILED",
+        detail or "The base could not be generated",
         422,
         retryable=False,
     )

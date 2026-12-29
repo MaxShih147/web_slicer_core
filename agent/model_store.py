@@ -63,8 +63,15 @@ def missing(keys: Iterable[str]) -> List[str]:
     return [key for key in keys if not has(key)]
 
 
+# How far the last row may be from 0 0 0 1. The page multiplies matrices in
+# float64, which leaves errors near 1e-16 there; _placed divides by that row,
+# as three.js does, so a model still lands where the page shows it.
+_LAST_ROW_TOL = 1e-9
+
+
 def matrix_problem(matrix) -> Optional[str]:
-    """Why *matrix* cannot place a model, or None. Affine only: the last row is 0 0 0 1."""
+    """Why *matrix* cannot place a model, or None. Affine only: the last row is
+    0 0 0 1, give or take rounding."""
     if not isinstance(matrix, (list, tuple)) or len(matrix) != 16:
         return "matrix must be 16 numbers"
     try:
@@ -73,7 +80,7 @@ def matrix_problem(matrix) -> Optional[str]:
         return "matrix must be 16 numbers"
     if not all(np.isfinite(values)):
         return "matrix holds a number that is not finite"
-    if (values[3], values[7], values[11], values[15]) != (0.0, 0.0, 0.0, 1.0):
+    if max(abs(values[3]), abs(values[7]), abs(values[11]), abs(values[15] - 1.0)) > _LAST_ROW_TOL:
         return "matrix is not affine"
     return None
 

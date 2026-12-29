@@ -32,6 +32,7 @@ import trimesh
 from .base_chamfer import chamfer_existing_base, detect_base_chamfer, wall_can_take_chamfer
 from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
+from .errors import ProcessingError
 from .jobs import get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
 from .sla_operations import (
@@ -41,6 +42,7 @@ from .sla_operations import (
     generate_drain_holes,
     generate_hex_grid,
     generate_hollow,
+    hollow_failure_code,
     load_trimesh,
     time_limit,
 )
@@ -907,6 +909,8 @@ def _complete_as_no_hollow(
         "description": "Complete",
     }
     status_data["has_ortho_result"] = True
+    # Not an error: the job completed, but the model was left solid (design D5).
+    status_data["ortho_outcome"] = "ORTHO_HOLLOW_SKIPPED"
     status_data["output_path"] = str(ortho_result_path)
     status_file = get_job_dir(job_id) / "status.json"
     with open(status_file, "w") as f:
@@ -1186,10 +1190,10 @@ async def _run_ortho_pipeline_steps(
         )
         result = await generate_hollow(job_dir, config, input_file=input_path)
         if not result.success:
-            exc = RuntimeError(f"Hollow interior mesh could not be generated: {result.error}")
-            exc.__cause__ = None
-            exc._api_error_code = "HOLLOW_GENERATION_FAILED"
-            raise exc
+            raise ProcessingError(
+                hollow_failure_code(input_path, config, result.error),
+                f"Hollow interior mesh could not be generated: {result.error}",
+            )
 
         hollow_mesh = load_trimesh(result.hollow_mesh_path)
 
@@ -1465,8 +1469,14 @@ async def _run_ortho_pipeline_steps(
             hollow_mesh=hollow_mesh,
             layout=grid_layout,
         )
-        if hex_mesh is None:
-            raise RuntimeError("Step 4: Hex grid generation failed - no cells built")
+        # The cells are what gets cut out of the model, so without one inside the
+        # cavity there is nothing worth hollowing: the model stays solid.
+        if hex_mesh is None or hex_mesh.metadata.get("cavity_too_low"):
+            _complete_as_no_hollow(
+                job_id, job_dir, input_path, output_dir, status_data, total_steps,
+                reason="No hex cell fits the hollow interior",
+            )
+            return
 
         # ===== Step 5: Generate drain holes =====
         _update_progress(job_id, 5, total_steps, "Generating drain holes...", status_data)
@@ -1552,7 +1562,7 @@ async def _run_ortho_pipeline_steps(
         # The hollow step is the only one that runs the engine; the agent kills
         # it past its limit (generate_hollow) and that is a timeout, not a crash.
         status_data["error_code"] = (
-            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else getattr(e, "_api_error_code", None)
+            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else (e.code if isinstance(e, ProcessingError) else None)
         )
         status_file = get_job_dir(job_id) / "status.json"
         with open(status_file, "w") as f:

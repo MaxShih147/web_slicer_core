@@ -186,7 +186,9 @@ async def request_validation_handler(request: Request, exc: RequestValidationErr
         detail = "; ".join(
             f"{'.'.join(str(l) for l in e['loc'])}: {e['msg']}" for e in errors
         )
-        err = validation_error(detail)
+        # loc is ("body", "<field>", ...): the first part says where, not what.
+        fields = {str(e["loc"][1]) for e in errors if len(e["loc"]) > 1}
+        err = validation_error(detail).with_context(fields=sorted(fields))
     return err.to_response(_cors_headers(request))
 
 

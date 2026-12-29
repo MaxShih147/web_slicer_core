@@ -1,0 +1,526 @@
+{
+ "base-empty-model": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "Empty mesh",
+  "data": {}
+ },
+ "base-detect-empty-model": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "Empty mesh",
+  "data": {}
+ },
+ "base-no-boundary": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_BOUNDARY_NOT_FOUND",
+  "message": "No boundary loops found on mesh",
+  "data": {}
+ },
+ "base-boundary-lost": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_BOUNDARY_LOST_AFTER_ORIENT",
+  "message": "No boundary loops found after orientation",
+  "data": {}
+ },
+ "base-smooth-empty-loop": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_GENERATION_FAILED",
+  "message": "The boundary loop has no points",
+  "data": {}
+ },
+ "base-point-count-mismatch": {
+  "http": 422,
+  "success": false,
+  "code": "BASE_GENERATION_FAILED",
+  "message": "Point count mismatch: 3 vs 1",
+  "data": {}
+ },
+ "base-unexpected-crash": {
+  "http": 500,
+  "success": false,
+  "code": "INTERNAL_ERROR",
+  "message": "unexpected",
+  "data": {}
+ },
+ "base-detect-closed-box": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "No boundary loops found",
+  "data": {
+   "loops": []
+  }
+ },
+ "base-ok": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "file": true
+  }
+ },
+ "ortho-hollow-other": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_GENERATION_FAILED",
+  "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+  "data": {}
+ },
+ "ortho-too-thin": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_MODEL_TOO_THIN",
+  "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+  "data": {}
+ },
+ "ortho-open-mesh": {
+  "http": 200,
+  "success": false,
+  "code": "HOLLOW_INVALID_MESH",
+  "message": "Hollow interior mesh could not be generated: Slicing engine failed (exit 1): error: interior mesh is empty. Try reducing wall thickness for smaller models.\n",
+  "data": {}
+ },
+ "ortho-no-hex-cells": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ },
+ "ortho-cavity-too-low": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ },
+ "ortho-boolean-empty": {
+  "http": 200,
+  "success": false,
+  "code": "BOOLEAN_EMPTY_RESULT",
+  "message": "Boolean operation resulted in empty mesh",
+  "data": {}
+ },
+ "ortho-no-drill-axis": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "rotation_rad": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "orientOutcome": "AUTO_ORIENT_NO_DRILL_AXIS"
+  }
+ },
+ "ortho-hollow-skipped": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed",
+   "orthoOutcome": "ORTHO_HOLLOW_SKIPPED"
+  }
+ },
+ "ortho-ok": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ },
+ "support-invalid-model": {
+  "http": 200,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "<path>: Loading of a model file failed.",
+  "data": {}
+ },
+ "support-too-thin": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "message": "Model named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.15 mm) is too large relative to the height of the object (0.01 mm). Try lowering the layer height.",
+  "data": {}
+ },
+ "support-pad-failed": {
+  "http": 200,
+  "success": false,
+  "code": "PAD_GENERATION_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ },
+ "support-elevation-low": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_ELEVATION_TOO_LOW",
+  "message": "support_object_elevation must be at least 2.20mm given the current head/pillar dimensions",
+  "data": {
+   "fields": [
+    "support_object_elevation",
+    "support_head_front_diameter",
+    "support_pillar_diameter",
+    "support_head_width",
+    "support_head_penetration"
+   ],
+   "values": {
+    "support_object_elevation": 0.5,
+    "min_support_object_elevation": 2.2
+   }
+  }
+ },
+ "support-pad-gap": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PAD_GAP_CONFLICT",
+  "message": "pad_object_gap must not exceed the effective support_base_safety_distance",
+  "data": {
+   "fields": [
+    "support_base_safety_distance",
+    "pad_object_gap"
+   ],
+   "values": {
+    "effective_support_base_safety_distance": 1.0,
+    "pad_object_gap": 3.0
+   }
+  }
+ },
+ "support-pad-slope": {
+  "http": 422,
+  "success": false,
+  "code": "PAD_CONFIG_INVALID",
+  "message": "pad_wall_slope must be at least 51.4° given the current pad_wall_thickness and pad_brim_size",
+  "data": {
+   "fields": [
+    "pad_wall_slope",
+    "pad_wall_thickness",
+    "pad_brim_size"
+   ],
+   "values": {
+    "pad_wall_slope": 50.0,
+    "min_pad_wall_slope": 51.4
+   }
+  }
+ },
+ "support-head-wide": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_TOO_WIDE",
+  "message": "support_head_front_diameter must not exceed support_pillar_diameter",
+  "data": {
+   "fields": [
+    "support_head_front_diameter",
+    "support_pillar_diameter"
+   ]
+  }
+ },
+ "support-head-deep": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_HEAD_PENETRATION_INVALID",
+  "message": "support_head_penetration must not exceed support_head_width",
+  "data": {
+   "fields": [
+    "support_head_penetration",
+    "support_head_width"
+   ]
+  }
+ },
+ "support-points-model-too-thin": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "message": "Model named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.15 mm) is too large relative to the height of the object (0.01 mm). Try lowering the layer height.",
+  "data": {}
+ },
+ "support-points-other-model": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINTS_MODEL_MISMATCH",
+  "message": "stdout:\nPHZ_ERROR {\"code\":\"SUPPORT_POINTS_MODEL_MISMATCH\"}\n\n---\nstderr:\nSUPPORT_POINTS_MODEL_MISMATCH: imported support points do not match this model\n  expected: faces=1280;bbox=-80000,-80000,120000,80000,80000,280000,;checksum=c3e4079dc1110f18\n  actual:   faces=12;bbox=-50000,-50000,0,50000,50000,100000,;checksum=1d41cf2f253e457a\n",
+  "data": {}
+ },
+ "support-sampling-failed": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINT_SAMPLING_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ },
+ "support-shrinkage-zero": {
+  "http": 422,
+  "success": false,
+  "code": "SHRINKAGE_COMPENSATION_INVALID",
+  "message": "shrinkage compensation of exactly 0% makes the object transform singular; use a nonzero value or disable shrinkage_compensation",
+  "data": {
+   "fields": [
+    "shrinkage_compensation_x"
+   ]
+  }
+ },
+ "support-out-of-bounds": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_OUT_OF_BOUNDS",
+  "message": "stdout:\nPHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\n\n---\nstderr:\n",
+  "data": {}
+ },
+ "support-export-failed": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_MESH_EXPORT_FAILED",
+  "message": "Support generation failed",
+  "data": {}
+ },
+ "support-base-diameter-zero": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_PARAM_INVALID",
+  "message": "support_base_diameter: Input should be greater than or equal to 0.0002",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "support_base_diameter"
+     ],
+     "msg": "Input should be greater than or equal to 0.0002"
+    }
+   ]
+  }
+ },
+ "support-point-base-zero": {
+  "http": 422,
+  "success": false,
+  "code": "SUPPORT_POINT_PARAM_INVALID",
+  "message": "points[0].base_radius_mm (got 0): must be at least 0.0001; use a positive radius, or omit it / use a negative value to follow the global base diameter",
+  "data": {
+   "errors": [
+    {
+     "loc": [
+      "points",
+      0,
+      "base_radius_mm"
+     ],
+     "msg": "must be at least 0.0001"
+    }
+   ]
+  }
+ },
+ "support-ok": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ },
+ "boolean-model-broken": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_INVALID_MESH",
+  "message": "The model mesh contains geometry errors and could not be processed.",
+  "data": {}
+ },
+ "boolean-tool-broken": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_TOOL_MESH_INVALID",
+  "message": "The second mesh (text, stabilizer bar, ...) contains geometry errors and could not be processed.",
+  "data": {}
+ },
+ "boolean-empty-result": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_EMPTY_RESULT",
+  "message": "Boolean operation resulted in empty mesh",
+  "data": {}
+ },
+ "boolean-other-failure": {
+  "http": 422,
+  "success": false,
+  "code": "BOOLEAN_FAILED",
+  "message": "Boolean operation failed",
+  "data": {}
+ },
+ "boolean-ok": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "Boolean difference completed",
+  "data": {}
+ },
+ "upload-truncated": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: binary STL size 63964 does not match its header (1280 triangles need exactly 64084 bytes)",
+  "data": {
+   "reason": "TRUNCATED"
+  }
+ },
+ "upload-empty": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: not a binary STL and does not start with 'solid'",
+  "data": {
+   "reason": "EMPTY"
+  }
+ },
+ "upload-bad-header": {
+  "http": 422,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "model.stl STL content is corrupted or format is invalid: not a binary STL and does not start with 'solid'",
+  "data": {
+   "reason": "BAD_HEADER"
+  }
+ },
+ "config-out-of-range": {
+  "http": 422,
+  "success": false,
+  "code": "CONFIG_VALIDATION_ERROR",
+  "message": "Value error, pad_wall_slope must be between 45 and 90 degrees, got 10.0",
+  "data": {
+   "fields": [
+    "pad_wall_slope"
+   ]
+  }
+ },
+ "request-field-invalid": {
+  "http": 400,
+  "success": false,
+  "code": "VALIDATION_ERROR",
+  "message": "Invalid target_type 'no_such_type'. Must be one of: dental_model, u_shaped_dental_model, crown, bridge, splint, surgical_guide, intraoral_scan, other",
+  "data": {
+   "fields": [
+    "target_type"
+   ]
+  }
+ },
+ "job-timeout": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_TIMEOUT",
+  "message": "Support generation timed out: the engine was killed after 600 seconds",
+  "data": {}
+ },
+ "job-interrupted": {
+  "http": 200,
+  "success": false,
+  "code": "JOB_INTERRUPTED",
+  "message": "The agent restarted before this job finished",
+  "data": {}
+ },
+ "job-not-found": {
+  "http": 404,
+  "success": false,
+  "code": "JOB_NOT_FOUND",
+  "message": "Job <id> not found",
+  "data": {}
+ },
+ "job-already-executed": {
+  "http": 409,
+  "success": false,
+  "code": "JOB_ALREADY_EXECUTED",
+  "message": "Job <id> has already been executed and cannot be modified",
+  "data": {}
+ },
+ "model-not-found": {
+  "http": 404,
+  "success": false,
+  "code": "MODEL_NOT_FOUND",
+  "message": "No models have been added to this job",
+  "data": {}
+ },
+ "origin-forbidden": {
+  "http": 403,
+  "success": false,
+  "code": "ORIGIN_FORBIDDEN",
+  "message": "Origin not allowed",
+  "data": {}
+ },
+ "engine-points-required": {
+  "http": 200,
+  "success": false,
+  "code": "SUPPORT_POINTS_REQUIRED",
+  "message": "Cannot proceed without support points! Add support points or disable support generation.",
+  "data": {
+   "fields": [
+    "supports_enable"
+   ]
+  }
+ },
+ "engine-invalid-model": {
+  "http": 200,
+  "success": false,
+  "code": "INVALID_MODEL",
+  "message": "<path>: Loading of a model file failed.",
+  "data": {}
+ },
+ "engine-too-thin": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_MESH_UNSLICEABLE",
+  "message": "Model named: model.stl can not be sliced: no slice level falls inside the model. The layer height (0.05 mm) is too large relative to the height of the object (0.01 mm). Try lowering the layer height.",
+  "data": {}
+ },
+ "engine-exposure": {
+  "http": 200,
+  "success": false,
+  "code": "EXPOSURE_TIME_OUT_OF_RANGE",
+  "message": "Exposition time is out of printer profile bounds.",
+  "data": {
+   "fields": [
+    "exposure_time"
+   ],
+   "values": {
+    "min_exposure_time": 0,
+    "max_exposure_time": 100,
+    "exposure_time": 500
+   }
+  }
+ },
+ "engine-out-of-bounds": {
+  "http": 200,
+  "success": false,
+  "code": "MODEL_OUT_OF_BOUNDS",
+  "message": "PHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\nNothing to print for <path> . Either the print is empty or no object is fully inside the print volume.",
+  "data": {}
+ },
+ "engine-pad-failed": {
+  "http": 200,
+  "success": false,
+  "code": "PAD_GENERATION_FAILED",
+  "message": "No pad can be generated for this model with the current configuration",
+  "data": {}
+ },
+ "slice-ok": {
+  "http": 200,
+  "success": true,
+  "code": null,
+  "message": "",
+  "data": {
+   "status": "completed"
+  }
+ }
+}

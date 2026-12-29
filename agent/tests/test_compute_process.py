@@ -157,3 +157,14 @@ def test_a_spare_process_is_ready_after_a_call():
 def test_the_escape_hatch_runs_in_the_agent_process(monkeypatch):
     monkeypatch.setenv(compute_process.INLINE_ENV, "1")
     assert asyncio.run(run_in_process(_pid)) == os.getpid()
+
+
+def test_an_error_keeps_its_code_and_values_across_the_process_border():
+    import pickle
+
+    from agent.errors import ProcessingError, invalid_model
+
+    known = pickle.loads(pickle.dumps(ProcessingError("BASE_BOUNDARY_NOT_FOUND", "no loops")))
+    assert (type(known), known.code, str(known)) == (ProcessingError, "BASE_BOUNDARY_NOT_FOUND", "no loops")
+    answer = pickle.loads(pickle.dumps(invalid_model("bad").with_context(reason="TRUNCATED")))
+    assert (answer.code, answer.message, answer.context) == ("INVALID_MODEL", "bad", {"reason": "TRUNCATED"})

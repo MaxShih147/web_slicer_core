@@ -57,10 +57,13 @@ def test_an_engine_without_the_line_gives_no_values(flow):
 
 
 def test_values_do_not_ride_on_a_code_the_engine_did_not_declare():
-    """The support flow routes an exposure failure to its fallback code. The
-    engine's numbers describe EXPOSURE_TIME_OUT_OF_RANGE, not that fallback,
-    so they must not be attached to it."""
-    result = _classify(_record("coded", "support", "exposure_out_of_range"))
+    """A code the support flow has no rule for ends as its fallback code. The
+    engine's numbers describe the declared code, not that fallback, so they
+    must not be attached to it."""
+    result = classify_support_result(
+        'PHZ_ERROR {"code":"UNPRINTABLE_OBJECT","fields":["layer_height"],"values":{"layer_height":1}}\n',
+        "", False,
+    )
     assert result.error_code == "SUPPORT_GENERATION_FAILED"
     assert result.fields is None
     assert result.values is None

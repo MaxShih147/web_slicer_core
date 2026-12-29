@@ -2,7 +2,9 @@
 
 ## Purpose
 定義 `generate-supports` 的結果分類契約——固定順序的五步決策樹、成功／中性／失敗的權威判準（以 stdout/stderr 文字標記為唯一真值來源，不依賴 CLI exit code）、完整的 error code 集合與 validate 訊息對照表，以及 `supportOutcome` API 欄位與 `hasSupportMesh` 的語意。
+
 ## Requirements
+
 ### Requirement: 支撐生成須捕捉並保存 stdout 與 stderr
 
 支撐生成流程 SHALL 完整捕捉 PrusaSlicer CLI 的 `stdout` 與 `stderr`，兩者皆 MUST 落地為 log，並 MUST 一併提供給結果分類器。系統 MUST NOT 僅依賴 `stderr` 而丟棄 `stdout`。
@@ -65,9 +67,14 @@
 - **AND** MUST NOT 退化為 `SUPPORT_GENERATION_FAILED`
 
 #### Scenario: 非支撐專屬的 validate 錯誤落 fallback
-- **WHEN** `stderr` 含未被對照表指派專屬代碼的 validate 錯誤（如 `Exposition time is out of printer profile bounds`）
+- **WHEN** `stderr` 含未被對照表指派專屬代碼的 validate 錯誤（如 `Disabling the 'Use tilt' function`）
 - **THEN** job 狀態為 `FAILED`，`error_code` 為 `SUPPORT_GENERATION_FAILED`，並保留原始訊息
 - **AND** 該訊息在規則表上 MUST 以 `fallback_by_design` 顯式標記
+
+#### Scenario: 曝光時間超出範圍
+- **WHEN** `stderr` 含 `xposition time is out of printer profile bounds`，或引擎宣告 `EXPOSURE_TIME_OUT_OF_RANGE`
+- **THEN** job 狀態為 `FAILED`，`error_code` 為 `EXPOSURE_TIME_OUT_OF_RANGE`
+- **AND** 引擎有回報數值時，status 帶出 `error_fields` 與 `error_values`
 
 ### Requirement: 模型出界須歸因為 MODEL_OUT_OF_BOUNDS
 
@@ -285,3 +292,38 @@ CLI 用以宣告指紋不符的輸出標記 SHALL 為原始英文字串字面值
 - **WHEN** 鏤空、切割、匯出支撐點或切片的引擎執行超過 120 秒
 - **THEN** 系統 MUST NOT 終止它，繼續等待它自行結束
 
+### Requirement: 支撐流程須保留引擎的模型與底座錯誤碼
+
+支撐流程中，引擎回報 `INVALID_MODEL`、`MODEL_MESH_UNSLICEABLE` 或 `PAD_GENERATION_FAILED` 時，job 的 `error_code` SHALL 為該錯誤碼，MUST NOT 改成 `SUPPORT_GENERATION_FAILED`。
+
+#### Scenario: 面積為零的模型
+- **WHEN** 引擎對只有一個零面積三角形的模型回報 `INVALID_MODEL`
+- **THEN** `error_code` 為 `INVALID_MODEL`
+
+#### Scenario: 模型比一層還薄
+- **WHEN** 引擎對厚度 0.01 mm 的薄片回報 `MODEL_MESH_UNSLICEABLE`
+- **THEN** `error_code` 為 `MODEL_MESH_UNSLICEABLE`
+
+#### Scenario: 底座失敗
+- **WHEN** 引擎回報 `PAD_GENERATION_FAILED`
+- **THEN** `error_code` 為 `PAD_GENERATION_FAILED`
+
+### Requirement: 匯出支撐點失敗須記錄錯誤碼
+
+匯出支撐點沒有產生檔案時，系統 SHALL 使用與產生支撐相同的規則找出原因，並把 `error_code`、`error_fields` 與 `error_values` 寫入 job。找不到原因時 SHALL 使用 `SUPPORT_GENERATION_FAILED`。有產生檔案時 SHALL 維持成功。
+
+#### Scenario: 引擎說明原因
+- **WHEN** 匯出支撐點沒有產生檔案，且引擎宣告 `MODEL_MESH_UNSLICEABLE`
+- **THEN** job 狀態為 `FAILED`，`error_code` 為 `MODEL_MESH_UNSLICEABLE`
+
+#### Scenario: 沒有檔案也沒有原因
+- **WHEN** 匯出支撐點沒有產生檔案，輸出也沒有可辨識的原因
+- **THEN** `error_code` 為 `SUPPORT_GENERATION_FAILED`
+
+### Requirement: 支撐流程不檢查成型範圍
+
+產生支撐與匯出支撐點時，呼叫端不提供印表機尺寸，設定中只有預設的 120 × 68 mm。系統 MUST NOT 用這個預設值要求引擎檢查成型範圍。
+
+#### Scenario: 大型印表機的模型
+- **WHEN** 以 130 mm 寬的模型產生支撐，呼叫端沒有提供印表機尺寸
+- **THEN** 支撐正常產生，MUST NOT 回報 `MODEL_OUT_OF_BOUNDS`

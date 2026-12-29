@@ -36,8 +36,8 @@ from .errors import (
     job_cancelled,
     job_timeout,
     APIError,
+    ProcessingError,
     boolean_failed,
-    boolean_invalid_mesh,
     config_validation_error,
     factory_registry,
     file_not_found,
@@ -336,6 +336,31 @@ def _stl_problem(content: bytes) -> Optional[str]:
     return None
 
 
+def _stl_problem_reason(content: Any) -> Optional[str]:
+    """BAD_HEADER / TRUNCATED / EMPTY for content _stl_problem() turned down,
+    or None when it is none of these (data.reason is then left out)."""
+    if not isinstance(content, (bytes, bytearray, memoryview)):
+        return None
+    content = bytes(content)
+    size = len(content)
+    if size == 0:
+        return "EMPTY"
+    if content[:10].lstrip(_STL_LEADING_JUNK)[:5].lower() == b"solid" and content.find(b"facet") == -1:
+        return "EMPTY"
+    if size < _STL_HEADER_BYTES:
+        return "BAD_HEADER"
+    faces = int.from_bytes(content[80:84], "little")
+    if faces == 0:
+        return "EMPTY"
+    # Text or random bytes read as a count give billions of triangles; a real
+    # count stays under 2**24 (an 800 MB file).
+    if faces >= 1 << 24:
+        return "BAD_HEADER"
+    if size < _STL_HEADER_BYTES + faces * _STL_FACE_BYTES:
+        return "TRUNCATED"
+    return None
+
+
 _MODEL_SUFFIXES = (".stl", INDEXED_SUFFIX)
 
 
@@ -354,7 +379,9 @@ def _validate_stl_bytes(content: bytes, field: str = "model") -> None:
     """Raise invalid_model if *content* is not an STL the engine reads as intended."""
     problem = _stl_problem(content)
     if problem is not None:
-        raise invalid_model(f"{field} STL content is corrupted or format is invalid: {problem}")
+        raise invalid_model(
+            f"{field} STL content is corrupted or format is invalid: {problem}"
+        ).with_context(reason=_stl_problem_reason(content))
 
 
 def _config_validation_message(exc: ValidationError) -> str:
@@ -389,7 +416,9 @@ def _config_error_from_validation(exc: ValidationError) -> APIError:
     if any(_is_support_param_error(err) for err in errors):
         details = [{"loc": list(err["loc"]), "msg": err["msg"]} for err in errors]
         return support_param_invalid(message, errors=details)
-    return config_validation_error(message)
+    # A model_validator error has an empty loc: no field to name.
+    fields = list(dict.fromkeys(str(err["loc"][0]) for err in errors if err["loc"]))
+    return config_validation_error(message).with_context(fields=fields)
 
 
 def _save_model_to_job(model_data: dict, input_path) -> None:
@@ -537,10 +566,16 @@ async def _for_caller(http: Optional[Request], work):
 
 
 async def _compute(http: Optional[Request], limit_sec: float, fn, *args, **kwargs):
-    """``fn`` in a compute process, under ``limit_sec``, for as long as the caller waits."""
-    return await _for_caller(
-        http, run_in_process(fn, *args, timeout_sec=time_limit(limit_sec), **kwargs)
-    )
+    """``fn`` in a compute process, under ``limit_sec``, for as long as the caller waits.
+
+    A known failure (ProcessingError) is reported with its own error code.
+    """
+    try:
+        return await _for_caller(
+            http, run_in_process(fn, *args, timeout_sec=time_limit(limit_sec), **kwargs)
+        )
+    except ProcessingError as exc:
+        raise _ERROR_CODE_FACTORIES[exc.code](str(exc)) from exc
 
 
 async def _land_model(model_data: dict, input_path) -> None:
@@ -791,6 +826,15 @@ def _error_from_status(status_data: dict) -> APIError:
     return job_failed(status_data.get("error"))
 
 
+async def _run_step(step, *args, **kwargs):
+    """Run a geometry step in a worker thread and report a known failure
+    (ProcessingError) with its own error code."""
+    try:
+        return await asyncio.to_thread(step, *args, **kwargs)
+    except ProcessingError as exc:
+        raise _ERROR_CODE_FACTORIES[exc.code](str(exc)) from exc
+
+
 def _job_status_or_raise(job_id: str) -> dict:
     """Read job status, raising JOB_NOT_FOUND if the job doesn't exist."""
     if not job_exists(job_id):
@@ -951,7 +995,7 @@ def _raise_for_first_problem(problems: List[ValidateProblemOut]) -> None:
             errors=[{"loc": p.fields, "msg": p.suggestion} for p in problems],
         )
     factory = _ERROR_CODE_FACTORIES.get(problem.code, config_validation_error)
-    raise factory(problem.suggestion)
+    raise factory(problem.suggestion).with_context(fields=problem.fields, values=problem.values)
 
 
 @router.put("/slices/{job_id}/config", response_model=V2Response)
@@ -1289,7 +1333,9 @@ async def execute_slice_job(
         if sla_config is not None:
             problem = param_rules.check_shrinkage_compensation(sla_config.model_dump())
             if problem is not None:
-                raise _ERROR_CODE_FACTORIES[problem.code](problem.suggestion)
+                raise _ERROR_CODE_FACTORIES[problem.code](problem.suggestion).with_context(
+                    fields=list(problem.fields), values=problem.values
+                )
 
         job_dir = create_job(job_id)
         input_path = job_dir / "input" / "model.stl"
@@ -1737,7 +1783,7 @@ async def cut_model(job_id: str, request: V2CutRequest, background_tasks: Backgr
     if request.keep_mode not in ("both", "upper", "lower"):
         raise validation_error(
             f"keep_mode must be 'both', 'upper', or 'lower'; got '{request.keep_mode}'"
-        )
+        ).with_context(fields=["keep_mode"])
 
     if job_id not in _pending_jobs:
         if job_exists(job_id):
@@ -1783,9 +1829,9 @@ async def extend_bottom(job_id: str, request: V2ExtendBottomRequest, http: Reque
         raise job_not_found(job_id)
 
     if request.bottom_z_threshold < 0:
-        raise validation_error("bottom_z_threshold must be >= 0")
+        raise validation_error("bottom_z_threshold must be >= 0").with_context(fields=["bottom_z_threshold"])
     if request.extension_distance < 0:
-        raise validation_error("extension_distance must be >= 0")
+        raise validation_error("extension_distance must be >= 0").with_context(fields=["extension_distance"])
 
     hollow_path = get_hollow_mesh_path(job_id)
     if hollow_path is None:
@@ -1873,11 +1919,11 @@ async def generate_drain_holes_endpoint(job_id: str, request: V2GenerateDrainHol
         raise job_not_found(job_id)
 
     if request.drain_radius < 0:
-        raise validation_error("drain_radius must be >= 0")
+        raise validation_error("drain_radius must be >= 0").with_context(fields=["drain_radius"])
     if request.hex_cell_radius <= 0:
-        raise validation_error("hex_cell_radius must be > 0")
+        raise validation_error("hex_cell_radius must be > 0").with_context(fields=["hex_cell_radius"])
     if request.wall_thickness < 0:
-        raise validation_error("wall_thickness must be >= 0")
+        raise validation_error("wall_thickness must be >= 0").with_context(fields=["wall_thickness"])
 
     try:
         faces = await _compute(
@@ -1936,9 +1982,9 @@ async def generate_hex_grid_endpoint(job_id: str, request: V2GenerateHexGridRequ
         raise job_not_found(job_id)
 
     if request.hex_cell_radius <= 0:
-        raise validation_error("hex_cell_radius must be > 0")
+        raise validation_error("hex_cell_radius must be > 0").with_context(fields=["hex_cell_radius"])
     if request.wall_thickness < 0:
-        raise validation_error("wall_thickness must be >= 0")
+        raise validation_error("wall_thickness must be >= 0").with_context(fields=["wall_thickness"])
 
     hollow_path = get_hollow_mesh_path(job_id)
     if hollow_path is None:
@@ -2080,7 +2126,7 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
     except ValueError:
         raise validation_error(
             f"Invalid operation '{operation}'; must be 'union', 'difference', or 'intersection'"
-        )
+        ).with_context(fields=["operation"])
 
     for f, name in [(mesh_a, "mesh_a"), (mesh_b, "mesh_b")]:
         if not f or not f.filename:
@@ -2135,9 +2181,12 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
         raise internal_error(str(exc))
 
     if not result.success:
-        write_job_status(job_id, JobStatus.FAILED, error=result.error)
-        if result.error_code == "BOOLEAN_INVALID_MESH":
-            raise boolean_invalid_mesh()
+        write_job_status(
+            job_id, JobStatus.FAILED, error=result.error, error_code=result.error_code
+        )
+        if result.error_code:
+            # The factory's own message: result.error names an internal step.
+            raise _ERROR_CODE_FACTORIES[result.error_code]()
         raise boolean_failed(result.error)
 
     try:
@@ -2440,7 +2489,9 @@ async def smooth_boundary_endpoint(request: Request):
     smoothed_loops = []
     for loop in loops:
         points = np.array(loop["points"], dtype=np.float64)
-        smoothed = smooth_boundary_loop(points, iterations=iterations, lam=lam, mu=mu)
+        smoothed = await _run_step(
+            smooth_boundary_loop, points, iterations=iterations, lam=lam, mu=mu
+        )
         smoothed_loops.append({
             "points": smoothed.tolist(),
             "perimeter": round(float(np.sum(np.linalg.norm(
@@ -2668,6 +2719,9 @@ async def auto_orient_endpoint(
             os.unlink(tmp_path)
 
     data = {"rotation_rad": detail["rotation_rad"]}
+    if not detail["found"]:
+        # Not an error: the model keeps its orientation (design D5).
+        data["orientOutcome"] = "AUTO_ORIENT_NO_DRILL_AXIS"
     if debug:
         data.update({
             "decision_faces": detail["decision_faces"],
@@ -2687,7 +2741,9 @@ def _read_model_or_invalid(path: str):
     except APIError:
         raise
     except Exception as exc:
-        raise invalid_model(f"STL content is corrupted or format is invalid: {exc}")
+        raise invalid_model(
+            f"STL content is corrupted or format is invalid: {exc}"
+        ).with_context(reason=None if is_indexed_mesh(path) else _stl_problem_reason(Path(path).read_bytes()))
     return mesh
 
 
@@ -2786,7 +2842,7 @@ async def confirm_model_type_endpoint(
         raise validation_error(
             f"Invalid target_type '{target_type}'. "
             f"Must be one of: {', '.join(t.value for t in DentalModelType)}"
-        )
+        ).with_context(fields=["target_type"])
 
     if isinstance(model_key, str):
         # model-store: the model is already here; nothing was uploaded.
@@ -2902,6 +2958,9 @@ async def get_slice_job_status(job_id: str, response: Response = None):
             }
             if "ortho_progress" in status_data:
                 response_data["orthoProgress"] = status_data["ortho_progress"]
+            # Only when hollowing was skipped (agent/ortho_pipeline.py).
+            if status_data.get("ortho_outcome"):
+                response_data["orthoOutcome"] = status_data["ortho_outcome"]
             # model-store: the result is already in the store under this key,
             # so a later job names it instead of getting it uploaded back.
             if status_data.get("ortho_result_model"):
