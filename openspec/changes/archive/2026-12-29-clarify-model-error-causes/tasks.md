@@ -55,5 +55,5 @@
 - [x] 5.1 確認 kuroshio 的 `add-missing-engine-error-codes` 進度：哪些錯誤碼已完成並合併。尚未開始時提醒 PM。已完成時重新編譯 Kuroshio，再進入 5.2
 - [x] 5.2 分別以兩個引擎執行案例測試。Kuroshio 尚未補碼的項目維持 `baseline`，並在報告列出
 - [x] 5.3 執行 `python -m pytest agent/tests -q`，與 1.1 相比沒有新的失敗
-- [ ] 5.4 產生「修改後」對照表（`after/`，已產生），交給 PM 確認
+- [x] 5.4 產生「修改後」對照表（`after/`，已產生），交給 PM 確認。PM 於 2026-12-29 確認完成
 - [x] 5.5 通知 DS-Online 同步 `docs/error_codes.json` 與新的真實回應
