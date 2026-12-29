@@ -1,0 +1,35 @@
+# Exact versions of every Python package in the bundled python_runtime (transitive too).
+# Bundle-Launcher installs from this file when it exists; requirements.txt is for development.
+# These are the versions shipped in the Windows 1.0.7.4 installer (Python 3.12).
+# To upgrade: change the version here, run agent/tests, and ship that version as a full
+# installer. A component update cannot replace python_runtime.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+colorama==0.4.6
+fastapi==0.139.0
+h11==0.16.0
+httptools==0.9.0
+idna==3.22
+manifold3d==3.5.5
+mapbox_earcut==2.1.0
+networkx==3.7
+numpy==2.5.5
+opentelemetry-api==1.46.1
+pillow==13.0.0
+pydantic==2.13.4
+pydantic_core==2.46.4
+python-dotenv==1.2.4
+python-multipart==0.0.32
+PyYAML==6.0.5
+rtree==1.4.1
+scipy==1.18.1
+shapely==2.2.0
+starlette==1.10.0
+trimesh==5.2.5
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.50.0
+watchfiles==1.3.0
+websockets==17.4
