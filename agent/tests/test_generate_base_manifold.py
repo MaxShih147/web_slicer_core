@@ -64,7 +64,7 @@ def test_simple_rim_walls_are_not_flipped(monkeypatch):
     # flipped wall quads, giving duplicate halfedges (inconsistent winding).
     monkeypatch.delenv("BASE_GEN_WALL_ORIENT", raising=False)
     shell = _open_shell(_rim_with_dense_side())
-    topo = _topology(generate_base(mesh=shell, elevation=0.5, skip_orient=True))
+    topo = _topology(generate_base(mesh=shell, elevation=0.5))
     assert topo == {"boundary": 0, "non_manifold": 0, "flipped": 0}
 
 
@@ -73,7 +73,7 @@ def test_earcut_slivers_do_not_open_holes(monkeypatch):
     # edges at z=0. Wall orientation is disabled to isolate this defect.
     monkeypatch.setenv("BASE_GEN_WALL_ORIENT", "0")
     shell = _open_shell(_rim_with_dense_side(jitter=1e-9))
-    topo = _topology(generate_base(mesh=shell, elevation=0.5, skip_orient=True))
+    topo = _topology(generate_base(mesh=shell, elevation=0.5))
     assert topo == {"boundary": 0, "non_manifold": 0, "flipped": 0}
 
 
@@ -82,7 +82,7 @@ def test_default_env_output_is_closed_manifold(monkeypatch):
     shell = _open_shell(_rim_with_dense_side(jitter=1e-9))
     out = trimesh.Trimesh(
         **trimesh.exchange.stl.load_stl(io.BytesIO(
-            generate_base(mesh=shell, elevation=0.5, skip_orient=True)
+            generate_base(mesh=shell, elevation=0.5)
         )),
         process=False,
     )
@@ -110,3 +110,23 @@ def test_default_env_output_is_closed_manifold(monkeypatch):
 )
 def test_boundary_xy_is_simple(pts, expected):
     assert _boundary_xy_is_simple(np.asarray(pts, dtype=np.float64)) is expected
+
+
+def test_base_is_built_on_the_model_as_given():
+    # The front end orients the model before it sends it (one auto-orient for
+    # every feature, in its model manager). A second turn here would move the
+    # model away from the boundary line the user sees: a tilted shell must come
+    # back with the same tilt, whatever the old `skip_orient` field says.
+    shell = _open_shell(_rim_with_dense_side())
+    tilt = trimesh.transformations.rotation_matrix(np.radians(25), [1, 0, 0])
+    shell.apply_transform(tilt)
+    top_before = shell.vertices[shell.vertices[:, 2].argmax()].copy()
+
+    out = trimesh.Trimesh(
+        **trimesh.exchange.stl.load_stl(io.BytesIO(generate_base(mesh=shell, elevation=0.5))),
+        process=False,
+    )
+
+    top_after = out.vertices[out.vertices[:, 2].argmax()]
+    # Lifted straight up or down only: x and y are where they were.
+    assert np.allclose(top_after[:2], top_before[:2], atol=1e-4)

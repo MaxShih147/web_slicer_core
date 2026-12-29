@@ -14,7 +14,15 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, BackgroundTa
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
-from .config import HOST, PORT, SLICER_ENGINE_CLI, TLS_CERT_PATH, TLS_KEY_PATH
+from . import compute_process
+from .config import (
+    HOST,
+    PORT,
+    SLICER_ENGINE_CLI,
+    TLS_CERT_PATH,
+    TLS_KEY_PATH,
+    job_retention_hours,
+)
 from .models import JobCreateResponse, JobStatus, JobStatusResponse, SLAConfig
 from .jobs import (
     interrupt_unfinished_jobs,
@@ -40,10 +48,14 @@ from .api_v2 import (
     prz_session_cleanup_loop,
     pending_job_spool_loop,
     clear_pending_spool,
+    job_retention_loop,
 )
-from . import power_throttling
+from . import auto_process, model_store, power_throttling
 from .cors import cors_origins as _cors_origins, enable_cors as _enable_cors, cors_headers_for_request
+from .job_usage import JobUsageMiddleware
 from .origin_write_guard import OriginWriteGuardMiddleware
+from .errors import file_not_found, job_not_found
+from .stl_io import INDEXED_SUFFIX, indexed_to_stl_bytes
 
 
 # uvicorn 只設定它自己的 logger，因此 `agent.*` 的訊息在實機上會被整個丟棄——
@@ -76,6 +88,7 @@ async def lifespan(app: FastAPI):
 
     t = threading.Thread(target=_preload_heavy_modules, daemon=True)
     t.start()
+    compute_process.warm_up()  # one compute process ready before the first heavy request
     cleanup_task = asyncio.create_task(prz_session_cleanup_loop())
     # agent-large-model-perf D4: spool files outlive no restart -- the pending
     # jobs they belonged to are gone -- then idle jobs spool from here on.
@@ -91,9 +104,32 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).warning("Could not mark unfinished jobs", exc_info=True)
     spool_task = asyncio.create_task(pending_job_spool_loop())
+    # agent-job-retention D5, D6: off unless configured or run by the Launcher.
+    retention_hours = job_retention_hours()
+    retention_task = (
+        asyncio.create_task(job_retention_loop(retention_hours * 3600))
+        if retention_hours is not None
+        else None
+    )
+    store_task = asyncio.create_task(_model_store_purge_loop())
     yield
     cleanup_task.cancel()
     spool_task.cancel()
+    store_task.cancel()
+    if retention_task is not None:
+        retention_task.cancel()
+
+
+async def _model_store_purge_loop() -> None:
+    """model-store: at startup and once a day, drop models unused for KEEP_DAYS."""
+    while True:
+        try:
+            removed = await asyncio.to_thread(model_store.purge_stale)
+            if removed:
+                logging.getLogger(__name__).info("Model store: removed %d unused model(s)", removed)
+        except Exception:
+            logging.getLogger(__name__).warning("Model store purge failed", exc_info=True)
+        await asyncio.sleep(86400)
 
 
 app = FastAPI(
@@ -102,6 +138,10 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+# Added first so it is innermost: requests the Origin guard refuses and CORS
+# preflights do not count as using a job.
+app.add_middleware(JobUsageMiddleware)
 
 # CORS: allowlist lives in agent.cors (shared with Origin write guard).
 if _enable_cors:
@@ -163,6 +203,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Include v2 API router (DS-Online compatible)
 app.include_router(v2_router)
+app.include_router(auto_process.router)
 
 
 @app.get("/")
@@ -173,6 +214,9 @@ async def root():
         "service": "web_slicer_core",
         "status": "running",
         "cli_available": SLICER_ENGINE_CLI.exists(),
+        # What this version understands beyond the first release; the page sends
+        # the older form to a backend that does not list it.
+        "capabilities": ["indexed_mesh_v1", "ortho_result_indexed_v1", "model_store_v1", "auto_process_job_v1", "job_cancel_v1", "slice_library_save_v1"],
     }
 
 
@@ -1042,23 +1086,52 @@ async def get_boolean_mesh(job_id: str):
     )
 
 
-@app.get("/api/jobs/{job_id}/ortho_result.stl")
-async def get_ortho_result(job_id: str):
-    """
-    Get the consolidated ortho processing result as STL file.
-    """
+@app.get("/api/jobs/{job_id}/boolean.imesh")
+async def get_boolean_tables(job_id: str):
+    """The boolean result as the two tables, when the model was sent that way."""
     if not job_exists(job_id):
         raise job_not_found(job_id)
+    path = get_boolean_mesh_path(job_id, INDEXED_SUFFIX)
+    if path is None:
+        raise file_not_found("Boolean result not available")
+    return FileResponse(path, media_type="application/octet-stream", filename="boolean.imesh")
 
+
+def _finished_ortho_output(job_id: str) -> Path:
+    """The output folder of a finished ortho job, or the error that says why not."""
+    if not job_exists(job_id):
+        raise job_not_found(job_id)
     status_data = read_job_status(job_id)
     status = status_data.get("status")
     if status == JobStatus.FAILED.value:
         raise job_failed(status_data.get("error"))
     if status != JobStatus.COMPLETED.value:
         raise job_still_processing()
+    return get_job_dir(job_id) / "output"
 
-    ortho_path = get_job_dir(job_id) / "output" / "ortho_result.stl"
-    if not ortho_path.exists():
+
+def _ortho_result_as_stl(output_dir: Path) -> Optional[Path]:
+    """The result as an STL, made from the tables the first time it is asked for."""
+    stl_path = output_dir / "ortho_result.stl"
+    tables = output_dir / f"ortho_result{INDEXED_SUFFIX}"
+    if not stl_path.exists() and tables.exists():
+        # Written whole, then renamed: a second request must not read half a file.
+        partial = stl_path.with_suffix(".stl.partial")
+        partial.write_bytes(indexed_to_stl_bytes(tables.read_bytes()))
+        partial.replace(stl_path)
+    return stl_path if stl_path.exists() else None
+
+
+@app.get("/api/jobs/{job_id}/ortho_result.stl")
+async def get_ortho_result(job_id: str):
+    """
+    Get the consolidated ortho processing result as STL file.
+
+    The pipeline keeps its result as the two tables; this is for a page that
+    does not read them (older than ortho_result_indexed_v1).
+    """
+    ortho_path = await asyncio.to_thread(_ortho_result_as_stl, _finished_ortho_output(job_id))
+    if ortho_path is None:
         raise file_not_found("Ortho result file not found")
 
     return FileResponse(
@@ -1066,6 +1139,15 @@ async def get_ortho_result(job_id: str):
         media_type="application/octet-stream",
         filename="ortho_result.stl",
     )
+
+
+@app.get("/api/jobs/{job_id}/ortho_result.imesh")
+async def get_ortho_result_tables(job_id: str):
+    """The ortho processing result as the two tables (ortho_result_indexed_v1)."""
+    path = _finished_ortho_output(job_id) / f"ortho_result{INDEXED_SUFFIX}"
+    if not path.exists():
+        raise file_not_found("Ortho result file not found")
+    return FileResponse(path, media_type="application/octet-stream", filename="ortho_result.imesh")
 
 
 def main():
@@ -1084,6 +1166,10 @@ def main():
         port=PORT,
         ssl_certfile=str(TLS_CERT_PATH),
         ssl_keyfile=str(TLS_KEY_PATH),
+        # A stop request does not wait for a running job: after this many
+        # seconds its task is cancelled, which kills the engine it started.
+        # The Launcher passes the same value on its own command line.
+        timeout_graceful_shutdown=3,
     )
 
 

@@ -39,6 +39,12 @@ class APIError(Exception):
         self.context.update({k: v for k, v in context.items() if v})
         return self
 
+    def __reduce__(self):
+        # Raised in a compute process and re-raised in the agent (compute_process):
+        # the default pickling would call APIError(message) and fail.
+        args = (self.code, self.message, self.http_status, self.retryable, self.details)
+        return (APIError, args, {"context": self.context})
+
     def to_response(self, headers: dict = None) -> JSONResponse:
         data = {
             "retryable": self.retryable,
@@ -70,6 +76,10 @@ class ProcessingError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+    def __reduce__(self):
+        # Crosses from a compute process to the agent, like APIError above.
+        return (ProcessingError, (self.code, str(self)))
 
 
 # ─── factory functions ────────────────────────────────────────────────────────
@@ -126,6 +136,10 @@ def job_failed(error: str = None) -> APIError:
 
 def job_timeout(error: str = None) -> APIError:
     return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
+
+
+def job_cancelled(error: str = None) -> APIError:
+    return APIError("JOB_CANCELLED", error or "The job was cancelled", 409, retryable=True)
 
 
 def job_interrupted(error: str = None) -> APIError:

@@ -27,11 +27,13 @@ from typing import Optional, Dict, Any, List, Union
 
 import struct
 
-from .config import SLICER_ENGINE_CLI
+from .compute_process import run_in_process
+from .config import HOLLOW_ENGINE_CLI, SLICER_ENGINE_CLI
 from .power_throttling import disable_for_child
 from .errors import ProcessingError
 from .models import BooleanOperation, CutConfig, CutMode, JobStatus, SLAConfig
 from .preview_scale import preview_scale_for
+from .stl_io import backend_copy, engine_copy
 from .support_classifier import FALLBACK_CODE, SupportClassification, classify_support_result
 
 logger = logging.getLogger(__name__)
@@ -55,9 +57,21 @@ HOLLOW_GENERATION_TIMEOUT_SEC = 120
 # decided 2026-12-10: x 2 held the queue too long), rounded up.
 # The browser's safety net (SILENT_LIMIT_MS in DS-Online) must stay above this.
 GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC = 660
-# Slicing has no total limit (a large model is rightly slow); this is how long
-# the engine may print nothing at all.
+# How long the slicing engine may print nothing at all.
 SLICE_STALL_TIMEOUT_SEC = 120
+# A slice that keeps printing but never ends. Wide on purpose: a large plate is
+# rightly slow. The longest slice measured (2026-12-16, 10M guide with image
+# blur on kuroshio) is 113 s; a full plate of such models is several times that.
+SLICE_TOTAL_TIMEOUT_SEC = 1800
+
+# The computations that run in a compute process (job-limits-and-cancel). Same
+# rule as above: longest run measured x 2.5 x 2, rounded up, never below 120 s.
+GUIDE_ORIENT_TIMEOUT_SEC = 250      # surgical-guide orientation: 49.3 s (10M)
+BASE_TIMEOUT_SEC = 310              # boundary detection / fitting / base: 62.0 s (5M scan)
+BOOLEAN_TIMEOUT_SEC = 150           # text emboss and engrave: 29.4 s (10M, whole round trip)
+MODEL_CHECK_TIMEOUT_SEC = 120       # scan detection, model type check: 7.1 s (5M)
+ORTHO_STEP_TIMEOUT_SEC = 120        # one step of the dental-model recipe asked for alone
+MODEL_PLACE_TIMEOUT_SEC = 120       # writing stored models out, placed: 1.9 s (10M)
 
 # Test switch: a positive number of seconds here replaces every limit above, so
 # a tester can reach a timeout without a model that really hangs.
@@ -79,9 +93,15 @@ _REAP_TIMEOUT_SEC = 10
 class EngineTimeoutError(Exception):
     """The engine ran past its time limit and was killed by the agent."""
 
-    def __init__(self, timeout_sec: float):
-        super().__init__(f"engine killed after {timeout_sec:g}s timeout")
+    def __init__(self, timeout_sec: float, stalled: bool = False):
+        # stalled: the limit was on silence (no output for timeout_sec), not on
+        # the whole run.
+        super().__init__(
+            f"engine killed after {timeout_sec:g}s "
+            + ("with no output" if stalled else "timeout")
+        )
         self.timeout_sec = timeout_sec
+        self.stalled = stalled
 
 # Support point interchange files, named next to their STL counterparts: the
 # caller's list lands in input/ beside support.stl, the engine's export lands in
@@ -239,8 +259,11 @@ def load_trimesh(path) -> "trimesh.Trimesh":
     (intraoral-scan-confirm-perf D1).
     """
     import trimesh
-    from .stl_io import load_binary_stl_mesh
+    from .stl_io import is_indexed_mesh, load_binary_stl_mesh, read_indexed_mesh
 
+    if is_indexed_mesh(path):
+        vertices, faces = read_indexed_mesh(path)
+        return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
     mesh = load_binary_stl_mesh(path)
     if mesh is not None:
         return mesh
@@ -371,11 +394,103 @@ async def _kill_and_reap(process) -> tuple[bytes, bytes]:
     return stdout or b"", stderr or b""
 
 
+# stderr 分塊讀取的塊大小。用 read(n) 而非 readline()：StreamReader 對單行長度
+# 有上限（預設 64 KiB），引擎的 log 可能出現超長行，逐行讀會拋 LimitOverrunError
+# 而讓本來會成功的切片失敗。stderr 只需整包落地為 log，本來就不需要行語意。
+_STDERR_CHUNK_SIZE = 65536
+
+
+async def _drain_stderr(stream, chunks: Optional[list] = None) -> bytes:
+    """分塊讀完 stderr 並回傳原始 bytes。
+
+    刻意不使用 ``readline()`` / ``async for``——見 :data:`_STDERR_CHUNK_SIZE`。
+    Pass ``chunks`` to see what has been read so far while this still runs.
+    """
+    if chunks is None:
+        chunks = []
+    while True:
+        chunk = await stream.read(_STDERR_CHUNK_SIZE)
+        if not chunk:
+            break
+        chunks.append(chunk)
+
+    return b"".join(chunks)
+
+
+def _write_engine_logs(stdout_file, stderr_file, stdout: bytes, stderr: bytes) -> None:
+    if stdout_file:
+        with open(stdout_file, "wb") as f:
+            f.write(stdout)
+    if stderr_file:
+        with open(stderr_file, "wb") as f:
+            f.write(stderr)
+
+
+async def _run_reading_lines(
+    process, read_stdout, stdout_file, stderr_file, timeout_sec, stall_timeout_sec
+) -> tuple[bytes, bytes]:
+    """Read both streams of a running engine at once until it ends.
+
+    只讀 stdout 會死鎖：引擎持續往 stderr 寫 log，管線緩衝區填滿後子進程的 write
+    阻塞，於是它不再產出 stdout，而父進程正等著 stdout 的下一行。兩個串流必須並行
+    drain。
+    """
+    started = time.monotonic()
+    last_output = [started]
+    stderr_chunks: list[bytes] = []
+    reading = asyncio.gather(
+        read_stdout(process.stdout, lambda: last_output.__setitem__(0, time.monotonic())),
+        _drain_stderr(process.stderr, stderr_chunks),
+    )
+    try:
+        while not reading.done():
+            now = time.monotonic()
+            limits = []  # (seconds left, the limit, is it the silence limit)
+            if timeout_sec is not None:
+                limits.append((started + timeout_sec - now, timeout_sec, False))
+            if stall_timeout_sec is not None:
+                limits.append((last_output[0] + stall_timeout_sec - now, stall_timeout_sec, True))
+            left, limit, stalled = min(limits, default=(None, None, False))
+            if left is not None and left <= 0:
+                raise EngineTimeoutError(limit, stalled)
+            await asyncio.wait({reading}, timeout=left)
+        stdout, stderr = reading.result()
+        await process.wait()
+        return stdout, stderr
+    except BaseException as exc:
+        # Timeout, a cancelled caller (e.g. server shutdown) or a reader that
+        # failed: one ending for all. Leave no engine behind, keep its output.
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass  # exited on its own just now
+        note = f"\n[agent] {exc}\n".encode() if isinstance(exc, EngineTimeoutError) else b""
+
+        def save(stdout: bytes = b"") -> None:
+            _write_engine_logs(stdout_file, stderr_file, stdout, b"".join(stderr_chunks) + note)
+
+        # Saved before the wait: at shutdown the agent exits within moments of
+        # cancelling this job, and the wait below may never return.
+        save()
+        try:
+            stdout, _ = await asyncio.wait_for(reading, _REAP_TIMEOUT_SEC)
+        except Exception:
+            logger.error("Killed engine pid=%s did not close its pipes", process.pid)
+        else:
+            save(stdout or b"")
+        raise
+
+
 async def run_engine_cli(
     cmd: List[str],
     stderr_file: Optional[Path] = None,
     stdout_file: Optional[Path] = None,
     timeout_sec: Optional[float] = None,
+    *,
+    stall_timeout_sec: Optional[float] = None,
+    read_stdout=None,
+    env: Optional[Dict[str, str]] = None,
 ) -> tuple[int, bytes, bytes]:
     """
     Run a slicing engine CLI command.
@@ -390,6 +505,13 @@ async def run_engine_cli(
     logs are still written (stderr gets a closing note) and EngineTimeoutError
     is raised. A cancelled caller kills it too. Without it, the wait is unbounded.
 
+    Slicing reads progress while the engine runs: pass ``read_stdout``, an
+    ``async (stream, on_activity) -> bytes`` that reads stdout line by line,
+    calls ``on_activity()`` per line and returns everything it read. Then
+    ``stall_timeout_sec`` also applies: the engine is killed once it prints
+    nothing for that long (``EngineTimeoutError.stalled``). ``env`` adds
+    variables to the engine's environment.
+
     Returns:
         Tuple of (return_code, stdout, stderr)
     """
@@ -397,36 +519,31 @@ async def run_engine_cli(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=_english_locale_env(),  # pin English locale so validate() stays English (D5)
+        # pin English locale so validate() stays English (D5)
+        env={**_english_locale_env(), **(env or {})},
     )
     # agent-large-model-perf D1: keep Windows EcoQoS from throttling the engine.
     disable_for_child(process)
-    if timeout_sec is None:
+    if read_stdout is not None:
+        stdout, stderr = await _run_reading_lines(
+            process, read_stdout, stdout_file, stderr_file, timeout_sec, stall_timeout_sec
+        )
+    elif timeout_sec is None:
         stdout, stderr = await process.communicate()
     else:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_sec)
         except asyncio.TimeoutError:
             stdout, stderr = await _kill_and_reap(process)
-            stderr += f"\n[agent] engine killed after {timeout_sec:g}s timeout\n".encode()
-            if stdout_file:
-                with open(stdout_file, "wb") as f:
-                    f.write(stdout)
-            if stderr_file:
-                with open(stderr_file, "wb") as f:
-                    f.write(stderr)
-            raise EngineTimeoutError(timeout_sec)
+            timed_out = EngineTimeoutError(timeout_sec)
+            stderr += f"\n[agent] {timed_out}\n".encode()
+            _write_engine_logs(stdout_file, stderr_file, stdout, stderr)
+            raise timed_out
         except asyncio.CancelledError:
             await _kill_and_reap(process)  # e.g. server shutdown: leave no engine behind
             raise
 
-    if stdout_file:
-        with open(stdout_file, "wb") as f:
-            f.write(stdout)
-
-    if stderr_file:
-        with open(stderr_file, "wb") as f:
-            f.write(stderr)
+    _write_engine_logs(stdout_file, stderr_file, stdout, stderr)
 
     return process.returncode, stdout, stderr
 
@@ -477,18 +594,18 @@ async def generate_supports(
     # command below already imports; does nothing at all for a model with no
     # holes in it, and nothing if the setting is off.
     # This stage has a limit of its own: it ran with none, so a guide whose hole
-    # search never ended held the engine queue for good.
-    # ponytail: the limit frees the queue, but a Python step already running in
-    # its thread runs on to its end (the engine sub-run IS killed). Move the
-    # stage to a process of its own if a stuck thread is ever seen.
+    # search never ended held the engine queue for good. It runs in a process of
+    # its own, so at the limit the Python steps are killed along with the engine
+    # sub-run, and the agent keeps answering while a 10M guide is searched.
     keepout_limit = time_limit(GUIDE_HOLE_KEEPOUT_TIMEOUT_SEC)
     keepout_started = time.monotonic()
-    try:
-        keepout = await asyncio.wait_for(
-            keep_supports_out_of_guide_holes(job_dir, config, input_file), keepout_limit
+    if getattr(config, "support_avoid_guide_holes", False):
+        keepout = await run_in_process(
+            _guide_hole_keepout_in_process, job_dir, config, input_file,
+            timeout_sec=keepout_limit,
         )
-    except asyncio.TimeoutError:
-        raise EngineTimeoutError(keepout_limit)
+    else:
+        keepout = {"applied": False}
     keepout["seconds"] = round(time.monotonic() - keepout_started, 1)
     # The keep-out writes its own config.ini on the way (the points-only pass
     # runs at the detection layer height), so this one is written again here -
@@ -550,7 +667,7 @@ async def generate_supports(
     braces_dir.mkdir(parents=True, exist_ok=True)
     cmd.extend(["--export-brace-stls", str(braces_dir)])
 
-    cmd.append(str(input_file))
+    cmd.append(str(engine_copy(input_file)))
 
     returncode, stdout, stderr = await run_engine_cli(
         cmd, stderr_file, stdout_file, timeout_sec=time_limit(SUPPORT_GENERATION_TIMEOUT_SEC)
@@ -587,6 +704,11 @@ async def generate_supports(
     )
 
 
+def _guide_hole_keepout_in_process(job_dir: Path, config: SLAConfig, input_file: Path) -> Dict[str, Any]:
+    """Entry point of the compute process for the guide-hole stage."""
+    return asyncio.run(keep_supports_out_of_guide_holes(job_dir, config, input_file))
+
+
 async def keep_supports_out_of_guide_holes(
     job_dir: Path,
     config: SLAConfig,
@@ -618,11 +740,12 @@ async def keep_supports_out_of_guide_holes(
 
         from .auto_orient_surg_guide import drill_cylinders_for_keepout
         from .guide_hole_keepout import keepout_from_mesh, move_points_off_holes
+        from .stl_io import backend_copy
     except ImportError as exc:                      # pragma: no cover - env only
         logger.warning("[%s] guide hole keep-out unavailable: %s", job_dir.name, exc)
         return report
 
-    mesh = await asyncio.to_thread(load_trimesh, str(input_file))
+    mesh = await asyncio.to_thread(load_trimesh, backend_copy(input_file))
     vertices = np.asarray(mesh.vertices, dtype=np.float32)
     faces = np.asarray(mesh.faces, dtype=np.uint32)
 
@@ -735,7 +858,7 @@ async def export_support_points(
         str(SLICER_ENGINE_CLI),
         "--export-support-points", str(points_file),
         "--load", str(config_file),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file, stdout_file)
@@ -816,7 +939,7 @@ async def slice_model(
     if config.supports_enable:
         cmd.append("--export-support-stl")
 
-    cmd.append(str(input_file))
+    cmd.append(str(engine_copy(input_file)))
 
     returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file)
 
@@ -889,15 +1012,16 @@ async def generate_hollow(
     with open(job_dir / "config_hollow.json", "w") as f:
         json.dump(config.model_dump(), f, indent=2)
 
-    # Build command for hollow export
+    # Build command for hollow export (HOLLOW_ENGINE_BIN may route this one
+    # operation to a different engine; see agent/config.py).
     cmd = [
-        str(SLICER_ENGINE_CLI),
+        str(HOLLOW_ENGINE_CLI),
         "--export-hollow-stl",
         f"--hollowing-min-thickness={config.hollowing_min_thickness}",
         f"--hollowing-quality={config.hollowing_quality}",
         f"--hollowing-closing-distance={config.hollowing_closing_distance}",
         "--output", str(hollow_stl),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_engine_cli(
@@ -945,7 +1069,8 @@ def hollow_failure_code(input_file: Path, config: SLAConfig, error: Optional[str
     if config.hollowing_min_thickness <= 0:
         return "HOLLOW_GENERATION_FAILED"
     try:
-        closed = load_trimesh(input_file).is_watertight
+        # An engine that reads the tables is given those alone, without the STL.
+        closed = load_trimesh(backend_copy(input_file)).is_watertight
     except Exception:
         return "HOLLOW_GENERATION_FAILED"
     if not closed:
@@ -1156,7 +1281,7 @@ async def cut_with_plane(
         f"--cut={cut_config.cut_height}",
         "--export-stl",
         "--output", str(combined_stl),
-        str(input_file),
+        str(engine_copy(input_file)),
     ]
 
     returncode, stdout, stderr = await run_engine_cli(cmd, stderr_file)
@@ -2423,10 +2548,20 @@ def boolean_operation(
         # its own internal repair pipeline.
         import manifold3d
         import numpy as np
-        from .stl_io import merge_triangle_vertices, read_binary_stl_triangles, write_binary_stl
+        from .stl_io import (
+            INDEXED_SUFFIX,
+            is_indexed_mesh,
+            merge_triangle_vertices,
+            read_binary_stl_triangles,
+            read_indexed_mesh,
+            write_binary_stl,
+            write_indexed_mesh,
+        )
 
         def load_trimesh_as_before(path):
             """The pre-numpy load: trimesh.load(process=True), Scene flattened."""
+            if is_indexed_mesh(path):
+                return load_trimesh(path)
             mesh = trimesh.load(str(path))
             if isinstance(mesh, trimesh.Scene):
                 mesh = trimesh.util.concatenate(mesh.dump())
@@ -2439,6 +2574,8 @@ def boolean_operation(
             trimesh.load(process=True) yields (stl_io.merge_triangle_vertices),
             without building a Trimesh. Anything else (ASCII, padded) still
             goes through trimesh.load."""
+            if is_indexed_mesh(path):
+                return (*read_indexed_mesh(path), None)
             tris = read_binary_stl_triangles(path)
             if tris is not None:
                 verts, faces = merge_triangle_vertices(tris)
@@ -2629,7 +2766,8 @@ def boolean_operation(
         _log.info(f"  Result: {len(result_faces)} faces, {len(result_verts)} vertices")
 
         _stage = "writing result"
-        write_binary_stl(output_path, result_verts, result_faces)
+        write = write_indexed_mesh if Path(output_path).suffix == INDEXED_SUFFIX else write_binary_stl
+        write(output_path, result_verts, result_faces)
         return True, None, None
 
     except Exception as e:
@@ -3168,13 +3306,13 @@ async def perform_boolean(
     output_dir = job_dir / "output"
     output_dir.mkdir(exist_ok=True)
 
-    output_path = output_dir / f"model_boolean_{operation.value}.stl"
+    # The result goes back the way the model came: STL or the two tables.
+    output_path = output_dir / f"model_boolean_{operation.value}{mesh_a_path.suffix}"
 
-    # Run boolean operation in thread pool to avoid blocking the event loop
-    import asyncio
-    loop = asyncio.get_event_loop()
-    success, error, error_code = await loop.run_in_executor(
-        None, boolean_operation, mesh_a_path, mesh_b_path, operation, output_path
+    # In a process of its own: the agent stays responsive and the run can be killed.
+    success, error, error_code = await run_in_process(
+        boolean_operation, mesh_a_path, mesh_b_path, operation, output_path,
+        timeout_sec=time_limit(BOOLEAN_TIMEOUT_SEC),
     )
 
     if not success:

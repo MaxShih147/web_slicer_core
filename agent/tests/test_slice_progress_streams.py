@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-from agent import jobs
+from agent import jobs, sla_operations
 from agent.jobs import (
     STAGE_ARCHIVED,
     STAGE_FINALIZING,
