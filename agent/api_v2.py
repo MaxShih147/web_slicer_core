@@ -252,6 +252,9 @@ class V2OrthoProcessRequest(BaseModel):
     hex_grid_count: int = 10
     hex_pyramid_height: float = 3.0
     drain_hole_radius: float = 1.5
+    # Chamfer a flat base that has none before hollowing (openspec:
+    # auto-process-base-chamfer). Older frontends leave it out: no change.
+    chamfer_base: bool = False
 
 
 # ============================================================================

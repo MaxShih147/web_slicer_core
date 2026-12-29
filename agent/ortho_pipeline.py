@@ -29,6 +29,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import trimesh
 
+from .base_chamfer import chamfer_existing_base, detect_base_chamfer
 from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
 from .jobs import get_job_dir, write_job_status
@@ -771,6 +772,40 @@ def _cleanup_hollow_intermediates(job_dir: Path, output_dir: Path, job_id: str) 
     logger.info(f"[ortho_pipeline:{job_id}] Cleaned up intermediate files")
 
 
+def _chamfer_base_if_missing(job_id, job_dir, input_path, input_mesh):
+    """Chamfer the model's base when it has a flat base without one.
+
+    Returns the (path, mesh) the rest of the pipeline works on: the chamfered
+    model, or the input untouched when there is nothing to do or anything goes
+    wrong. A failure here never fails the pipeline (openspec:
+    auto-process-base-chamfer).
+    """
+    import time
+
+    started = time.perf_counter()
+    try:
+        verdict = detect_base_chamfer(input_mesh)
+        chamfered = chamfer_existing_base(input_mesh) if verdict["status"] == "apply" else None
+        elapsed = time.perf_counter() - started
+        if chamfered is None:
+            logger.info(
+                f"[ortho_pipeline:{job_id}] Base chamfer: {verdict['status']}, not applied ({elapsed:.2f}s)"
+            )
+            return input_path, input_mesh
+        chamfered_path = job_dir / "input" / "model_chamfered.stl"
+        # Both forms, as the pre-clean leaves them: the STL only for an engine
+        # that does not read the tables. The tables are also what the result is
+        # copied from when nothing is hollowed, and the page downloads those.
+        if not engines_read_tables():
+            chamfered.export(str(chamfered_path))
+        write_indexed_mesh(chamfered_path.with_suffix(INDEXED_SUFFIX), chamfered.vertices, chamfered.faces)
+        logger.info(f"[ortho_pipeline:{job_id}] Base chamfer: applied ({elapsed:.2f}s)")
+        return chamfered_path, chamfered
+    except Exception as exc:
+        logger.warning(f"[ortho_pipeline:{job_id}] Base chamfer failed, going on without it: {exc}")
+        return input_path, input_mesh
+
+
 # ---------------------------------------------------------------------------
 # Pre-hollow model type classification
 # ---------------------------------------------------------------------------
@@ -1063,6 +1098,7 @@ async def _run_ortho_pipeline_steps(
     hex_grid_count: int = 10,
     hex_pyramid_height: float = 3.0,
     drain_hole_radius: float = 1.5,
+    chamfer_base: bool = False,
 ):
     """
     Run the full ortho auto-processing pipeline server-side.
@@ -1077,6 +1113,7 @@ async def _run_ortho_pipeline_steps(
         extension_distance: Distance to extend bottom vertices (mm)
         hex_*: Hex grid parameters
         drain_hole_radius: Drain hole cylinder radius (mm)
+        chamfer_base: chamfer a flat base that has none, before hollowing
     """
     import asyncio
 
@@ -1111,7 +1148,14 @@ async def _run_ortho_pipeline_steps(
         # ===== Pre-hollow model type classification =====
         # A U-arch base is too narrow for hex cells: it gets ribs instead
         # (see agent/u_arch_ribs.py), or stays unhollowed when that cannot be done.
-        if _is_u_arch_from_low_sections(input_mesh):
+        # Classified on the model as it came in: the U-arch check reads low
+        # sections, which the chamfer below would change on short models.
+        is_u_arch = _is_u_arch_from_low_sections(input_mesh)
+
+        if chamfer_base:
+            input_path, input_mesh = _chamfer_base_if_missing(job_id, job_dir, input_path, input_mesh)
+
+        if is_u_arch:
             await _run_u_arch_rib_path(
                 job_id, job_dir, input_path, input_mesh, output_dir, status_data, total_steps,
                 hollowing_min_thickness=hollowing_min_thickness,
