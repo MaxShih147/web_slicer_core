@@ -722,7 +722,7 @@ async def keep_supports_out_of_guide_holes(
     try:
         import numpy as np
 
-        from .auto_orient_surg_guide import drill_cylinders_for_keepout
+        from .auto_orient_surg_guide import find_drill_cylinders_for_keepout
         from .guide_hole_keepout import keepout_from_mesh, move_points_off_holes
         from .stl_io import backend_copy
     except ImportError as exc:                      # pragma: no cover - env only
@@ -737,8 +737,18 @@ async def keep_supports_out_of_guide_holes(
     # demands connection edges onto perpendicular walls as well, which a hole
     # opening onto a slot can fail - on 王月境 I15,I16 stent.stl that left the
     # second of two holes undetected and supports landing on its rim. See
-    # drill_cylinders_for_keepout for what it asks instead.
-    cylinders = await asyncio.to_thread(drill_cylinders_for_keepout, vertices, faces)
+    # find_drill_cylinders_for_keepout for what it asks instead, and for how it
+    # still finds the holes of a guide the user has tilted.
+    cylinders, axis_source = await asyncio.to_thread(
+        find_drill_cylinders_for_keepout, vertices, faces
+    )
+    report["drill_axis_source"] = axis_source
+    if axis_source == "area_vote":
+        logger.info(
+            "[%s] guide hole keep-out: no end face passed the edge test, "
+            "drill direction taken from the end faces' area",
+            job_dir.name,
+        )
     keepout = await asyncio.to_thread(
         keepout_from_mesh,
         vertices, faces, cylinders,

@@ -644,8 +644,13 @@ def _patch_has_hole_by_scanlines(mesh: _Mesh, P: _Patch,
     return has_hole(True) or has_hole(False)
 
 
-def _is_drill_patch_by_edges(mesh: _Mesh, P: _Patch, ignore_angle: bool = False) -> bool:
-    """Port of isDrillPatchByEdges (stage 2)."""
+def _is_drill_patch_by_edges(mesh: _Mesh, P: _Patch, ignore_angle: bool = False,
+                             has_hole: bool = False) -> bool:
+    """Port of isDrillPatchByEdges (stage 2).
+
+    has_hole: the caller has already run the scanline test on this patch and it
+    passed, so it is not run a second time.
+    """
     if len(P.faces) < 5 or P.area <= 0.0:
         return False
 
@@ -701,7 +706,7 @@ def _is_drill_patch_by_edges(mesh: _Mesh, P: _Patch, ignore_angle: bool = False)
     if long_edge > RING_MAX_ASPECT * short_edge:
         return False
 
-    if not _patch_has_hole_by_scanlines(mesh, P, ex, ey):
+    if not has_hole and not _patch_has_hole_by_scanlines(mesh, P, ex, ey):
         return False
 
     # collect "connection edges" between patch and ~perpendicular hole walls
@@ -1037,50 +1042,94 @@ def _patch_outer_diam(mesh: _Mesh, P: _Patch) -> float:
     return float(ext.max())
 
 
-def drill_cylinders_for_keepout(
+def _drill_axis_for_keepout(mesh: _Mesh, candidates: list, tolerance: float):
+    """The guide's own drill direction, for a guide that may stand at any angle.
+
+    Args:
+        mesh: the welded mesh the candidates were grown on
+        candidates: patches that passed the size, aspect and scanline tests
+        tolerance: how nearly two normals must agree to share a direction, as
+            the absolute dot product
+
+    Returns:
+        ``(axis, source)``. Only the line matters, not which end is which.
+
+        ``"edges"``: the end face the orientation path would settle on.
+
+        ``"area_vote"``: no candidate passed that path's edge test, so the
+        direction that the most end-face area agrees on is taken. The edge test
+        can fail for a sound hole: an opening onto a slot never turns the 220
+        degrees it asks for, and it measures the rim along axes that turn with
+        the model, so one guide's rim read 5.35mm upright and 2.94mm tilted
+        against a 3.0mm minimum.
+
+        ``"none"``: there is no candidate, hence no hole and no axis.
+    """
+    if not candidates:
+        return None, "none"
+
+    # The candidates have been through the scanlines already.
+    passed = [P for P in candidates if _is_drill_patch_by_edges(mesh, P, has_hole=True)]
+    best = _pick_best_drill_patch_stage3(passed)
+    if best is not None:
+        return _normalize(best.avg_normal), "edges"
+
+    normals = np.array([_normalize(P.avg_normal) for P in candidates], dtype=np.float64)
+    areas = np.array([P.area for P in candidates], dtype=np.float64)
+    votes = (np.abs(normals @ normals.T) >= tolerance) @ areas
+    return normals[int(np.argmax(votes))], "area_vote"
+
+
+def find_drill_cylinders_for_keepout(
     vertices: np.ndarray,
     faces: np.ndarray,
     axis_tolerance: float = 0.9,
-) -> list:
+) -> tuple:
     """Every drill-hole end face, for keeping supports out of the holes.
 
     NOT the orientation path, and it must not become one. Orientation needs the
     ONE end face that defines the drill direction, and
     ``_is_drill_patch_by_edges`` earns that by also demanding connection edges
     onto perpendicular hole walls - a test that a guide whose hole opens onto a
-    slot can fail. Measured on 王月境 I15,I16 stent.stl: three patches pass the
-    scanline test (so all three genuinely have a hole in them), two of them
-    pointing straight down with aspect ratios of 1.01 and 1.04, and only one
-    survives that last stage. The other is the second drill hole, and supports
-    were landing on its rim because nothing downstream knew it was there.
+    slot can fail. Measured on one stent: three patches pass the scanline test
+    (so all three genuinely have a hole in them), two of them pointing straight
+    down with aspect ratios of 1.01 and 1.04, and only one survives that last
+    stage. The other is the second drill hole, and supports were landing on its
+    rim because nothing downstream knew it was there.
 
     So for the keep-out the test stops at the scanline stage - "this patch has a
     hole in it" - and adds one condition of its own instead: the patch must face
-    along the model's own axis. A guide is oriented before supports are grown,
-    which stands its holes up, so a hole's end face points up or down and a
-    patch facing sideways is some other feature. That is what rejects the third
-    of those three, whose normal was [0.48, -0.88, 0.03].
+    along Z, or along the guide's own drill direction. That is what rejects the
+    third of those three, whose normal was [0.48, -0.88, 0.03].
+
+    Z alone is not enough. Auto-orientation stands the holes up, but the user
+    can turn the guide by hand before growing supports, and past about 26
+    degrees every hole was missed and supports grew inside it. The drill
+    direction turns with the model, so it holds at any angle. Z is kept beside
+    it so that whatever was found by Z is still found.
 
     Args:
-        vertices: (N,3) model vertices, oriented as the supports will be grown
+        vertices: (N,3) model vertices, in the frame the supports are grown in
         faces: (M,3) triangle indices
-        axis_tolerance: how nearly the end face must point along Z
+        axis_tolerance: how nearly the end face must point along Z or along the
+            drill direction, as the absolute dot product
 
     Returns:
-        ``{center, axis, radius, length}`` per end face, the same loose search
-        envelopes ``_build_drill_cylinders`` gives the orientation path.
+        ``(cylinders, axis_source)``. The cylinders are ``{center, axis, radius,
+        length}`` per end face, the same loose search envelopes
+        ``_build_drill_cylinders`` gives the orientation path. For the source,
+        see ``_drill_axis_for_keepout``.
     """
     mesh = _weld_and_build(np.asarray(vertices, np.float32), np.asarray(faces, np.uint32))
-    patches = _grow_patches(mesh)
-    if not patches:
-        return []
 
-    found: list[_Patch] = []
-    for P in patches:
+    # Every patch with a hole in it, whichever way it faces: the drill direction
+    # has to be read off these before any of them can be judged by it.
+    candidates: list[_Patch] = []
+    for P in _grow_patches(mesh):
         if len(P.faces) < 5 or P.area <= 0.0:
             continue
         n = _normalize(P.avg_normal)
-        if _norm(n) < 0.5 or abs(float(n[2])) < axis_tolerance:
+        if _norm(n) < 0.5:
             continue
         ex, ey = _build_orthonormal_basis(n)
         vids = np.unique(mesh.fi[np.asarray(P.faces, dtype=np.int64)].reshape(-1).astype(np.int64))
@@ -1100,9 +1149,24 @@ def drill_cylinders_for_keepout(
             continue
         if not _patch_has_hole_by_scanlines(mesh, P, ex, ey):
             continue
-        found.append(P)
+        candidates.append(P)
 
-    return _build_drill_cylinders(mesh, found)
+    axis, source = _drill_axis_for_keepout(mesh, candidates, axis_tolerance)
+    found = []
+    for P in candidates:
+        n = _normalize(P.avg_normal)
+        if abs(float(n[2])) >= axis_tolerance or abs(float(n @ axis)) >= axis_tolerance:
+            found.append(P)
+    return _build_drill_cylinders(mesh, found), source
+
+
+def drill_cylinders_for_keepout(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    axis_tolerance: float = 0.9,
+) -> list:
+    """The cylinders of ``find_drill_cylinders_for_keepout``, without the source."""
+    return find_drill_cylinders_for_keepout(vertices, faces, axis_tolerance)[0]
 
 
 def _build_drill_cylinders(mesh: _Mesh, drill_patches: list) -> list:

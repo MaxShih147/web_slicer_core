@@ -406,12 +406,143 @@ class TestFindingEveryHole:
         assert drill_cylinders_for_keepout(verts, faces[96:]) == []
 
     def test_rejects_an_end_face_that_does_not_point_along_the_axis(self):
-        # A guide is oriented before its supports are grown, which stands its
-        # holes up - so an end face pointing sideways is some other feature.
-        # Turning the slab on its side must therefore find nothing, where
-        # upright it would be a candidate.
+        # The slab's flat faces are two triangles each, too few to be a
+        # candidate, so there is no drill direction either and nothing may be
+        # found. What a sideways opening does beside a real hole is in
+        # TestATiltedGuide.
         from agent.auto_orient_surg_guide import drill_cylinders_for_keepout
 
         verts, faces = slab_with_bore()
         on_its_side = verts[:, [2, 1, 0]].astype(np.float32)
         assert drill_cylinders_for_keepout(on_its_side, faces) == []
+
+
+def sleeve(bore=3.0, outer=5.0, tilt=0.0, at=(0.0, 0.0, 0.0)):
+    """A drill sleeve, its axis tilted from Z about X. The real detector finds
+    both its end faces."""
+    import trimesh
+
+    tube = trimesh.creation.cylinder(radius=outer, height=6.0, sections=96).difference(
+        trimesh.creation.cylinder(radius=bore, height=8.0, sections=96)
+    )
+    tube.apply_transform(trimesh.transformations.rotation_matrix(math.radians(tilt), [1, 0, 0]))
+    tube.apply_translation(at)
+    return tube
+
+
+def arrays(*meshes):
+    import trimesh
+
+    whole = trimesh.util.concatenate(list(meshes))
+    return np.asarray(whole.vertices, np.float32), np.asarray(whole.faces, np.uint32)
+
+
+def tilts(cylinders):
+    """Each cylinder's angle from Z, in whole degrees."""
+    return sorted(round(math.degrees(math.acos(min(1.0, abs(c["axis"][2]))))) for c in cylinders)
+
+
+class TestATiltedGuide:
+    """The user can turn a guide by hand after it was oriented. Judged by Z
+    alone, every hole past about 26 degrees was missed and supports grew in it.
+    """
+
+    @pytest.mark.parametrize("tilt", [0, 10, 27, 45, 80])
+    def test_both_ends_of_a_hole_are_found_at_any_tilt(self, tilt):
+        from agent.auto_orient_surg_guide import find_drill_cylinders_for_keepout
+
+        cylinders, source = find_drill_cylinders_for_keepout(*arrays(sleeve(tilt=tilt)))
+        assert tilts(cylinders) == [tilt, tilt]
+        assert source == "edges"
+        # The two ends face opposite ways: only the line of the axis counts.
+        assert np.dot(cylinders[0]["axis"], cylinders[1]["axis"]) == pytest.approx(-1.0, abs=1e-3)
+
+    @pytest.mark.parametrize("tilt", [0, 40])
+    def test_an_opening_across_the_drill_direction_is_not_a_hole(self, tilt):
+        from agent.auto_orient_surg_guide import drill_cylinders_for_keepout
+
+        # Two holes side by side, and an opening square to them. At 40 degrees
+        # that opening stands 50 degrees off Z.
+        guide = arrays(sleeve(tilt=tilt), sleeve(tilt=tilt, at=(20, 0, 0)),
+                       sleeve(tilt=tilt - 90, at=(40, 0, 0)))
+        assert tilts(drill_cylinders_for_keepout(*guide)) == [tilt] * 4
+
+    def test_a_hole_along_z_is_kept_whatever_the_drill_direction(self):
+        from agent.auto_orient_surg_guide import drill_cylinders_for_keepout
+
+        # Two holes settle the drill direction 60 degrees off Z. The third is
+        # upright, so it was found before the direction was looked at.
+        guide = arrays(sleeve(tilt=60), sleeve(tilt=60, at=(20, 0, 0)), sleeve(at=(40, 0, 0)))
+        assert tilts(drill_cylinders_for_keepout(*guide)) == [0, 0, 60, 60, 60, 60]
+
+    def test_the_larger_end_faces_settle_it_when_no_face_passes_the_edge_test(self, monkeypatch):
+        import agent.auto_orient_surg_guide as sg
+
+        monkeypatch.setattr(sg, "_is_drill_patch_by_edges", lambda *a, **k: False)
+        # The smaller opening comes first, so taking the first candidate fails.
+        guide = arrays(sleeve(bore=2.5, outer=3.5, tilt=-50, at=(20, 0, 0)), sleeve(tilt=40))
+        cylinders, source = sg.find_drill_cylinders_for_keepout(*guide)
+        assert tilts(cylinders) == [40, 40]
+        assert source == "area_vote"
+
+    def test_no_candidate_means_no_hole_and_no_direction(self):
+        from agent.auto_orient_surg_guide import find_drill_cylinders_for_keepout
+
+        assert find_drill_cylinders_for_keepout(*slab_with_bore()) == ([], "none")
+
+    def test_the_mesh_is_prepared_once_and_each_patch_scanned_once(self, monkeypatch):
+        import agent.auto_orient_surg_guide as sg
+
+        calls = {"_weld_and_build": 0, "_grow_patches": 0}
+        scanned = []
+
+        def counted(name):
+            real = getattr(sg, name)
+
+            def run(*args):
+                calls[name] += 1
+                return real(*args)
+
+            return run
+
+        real_scan = sg._patch_has_hole_by_scanlines
+        for name in calls:
+            monkeypatch.setattr(sg, name, counted(name))
+        monkeypatch.setattr(
+            sg, "_patch_has_hole_by_scanlines",
+            lambda mesh, P, ex, ey: scanned.append(P.id) or real_scan(mesh, P, ex, ey),
+        )
+        assert len(sg.drill_cylinders_for_keepout(*arrays(sleeve(tilt=30)))) == 2
+        assert calls == {"_weld_and_build": 1, "_grow_patches": 1}
+        assert len(scanned) == len(set(scanned)) >= 2
+
+    @pytest.mark.parametrize("source", ["edges", "area_vote", "none"])
+    def test_the_job_record_says_where_the_direction_came_from(self, tmp_path, monkeypatch, source):
+        import asyncio
+        from types import SimpleNamespace
+
+        import trimesh
+
+        import agent.auto_orient_surg_guide as sg
+        from agent import sla_operations
+        from agent.models import SLAConfig
+
+        (tmp_path / "input").mkdir()
+        model = trimesh.creation.box((20, 20, 5)) if source == "none" else sleeve(tilt=30)
+        model.export(tmp_path / "input" / "model.stl")
+        if source == "area_vote":
+            monkeypatch.setattr(sg, "_is_drill_patch_by_edges", lambda *a, **k: False)
+
+        async def no_engine(*args, **kwargs):
+            return SimpleNamespace(success=False)
+
+        monkeypatch.setattr(sla_operations, "export_support_points", no_engine)
+        loop = asyncio.new_event_loop()
+        try:
+            report = loop.run_until_complete(sla_operations.keep_supports_out_of_guide_holes(
+                tmp_path, SLAConfig(support_avoid_guide_holes=True), tmp_path / "input" / "model.stl"
+            ))
+        finally:
+            loop.close()
+        assert report["drill_axis_source"] == source
+        assert report["holes"] == (0 if source == "none" else 2)
