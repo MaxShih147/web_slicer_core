@@ -100,7 +100,9 @@ class TestBackwardCompatibility:
         assert data["status"] == JobStatus.FAILED.value
         assert data["error_code"] is None
         assert data["support_outcome"] is None
-        assert data["error"] == "some old failure"
+        # The old text may be raw engine output: kept, but not as the text to send.
+        assert data["error_detail"] == "some old failure"
+        assert data["error"] == "Job execution failed"
 
     def test_legacy_completed_status_has_no_neutral_hint(self, job):
         """4.2: an old COMPLETED status.json normalizes support_outcome to None."""

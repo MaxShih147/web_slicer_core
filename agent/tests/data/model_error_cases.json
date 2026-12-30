@@ -196,14 +196,14 @@
   "http": 500,
   "success": false,
   "code": "INTERNAL_ERROR",
-  "message": "unexpected",
+  "message": "The agent hit an unexpected error",
   "data": {}
  },
  "expected": {
   "http": 500,
   "success": false,
   "code": "INTERNAL_ERROR",
-  "message": "unexpected",
+  "message": "The agent hit an unexpected error",
   "data": {}
  }
 },
@@ -979,14 +979,14 @@
   "http": 200,
   "success": false,
   "code": "SUPPORT_POINT_SAMPLING_FAILED",
-  "message": "Support generation failed",
+  "message": "The SLA support point generator failed to sample this model; try adjusting the model's orientation slightly",
   "data": {}
  },
  "expected": {
   "http": 200,
   "success": false,
   "code": "SUPPORT_POINT_SAMPLING_FAILED",
-  "message": "Support generation failed",
+  "message": "The SLA support point generator failed to sample this model; try adjusting the model's orientation slightly",
   "data": {}
  }
 },
@@ -1043,14 +1043,14 @@
   "http": 200,
   "success": false,
   "code": "MODEL_OUT_OF_BOUNDS",
-  "message": "stdout:\nPHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\n\n---\nstderr:\n",
+  "message": "No object is fully inside the print volume",
   "data": {}
  },
  "expected": {
   "http": 200,
   "success": false,
   "code": "MODEL_OUT_OF_BOUNDS",
-  "message": "stdout:\nPHZ_ERROR {\"code\":\"MODEL_OUT_OF_BOUNDS\"}\n\n---\nstderr:\n",
+  "message": "No object is fully inside the print volume",
   "data": {}
  }
 },
@@ -1071,14 +1071,14 @@
   "http": 200,
   "success": false,
   "code": "SUPPORT_MESH_EXPORT_FAILED",
-  "message": "Support generation failed",
+  "message": "The support mesh was generated but could not be written to disk",
   "data": {}
  },
  "expected": {
   "http": 200,
   "success": false,
   "code": "SUPPORT_MESH_EXPORT_FAILED",
-  "message": "Support generation failed",
+  "message": "The support mesh was generated but could not be written to disk",
   "data": {}
  }
 },

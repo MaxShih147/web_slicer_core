@@ -167,4 +167,4 @@ def test_an_error_keeps_its_code_and_values_across_the_process_border():
     known = pickle.loads(pickle.dumps(ProcessingError("BASE_BOUNDARY_NOT_FOUND", "no loops")))
     assert (type(known), known.code, str(known)) == (ProcessingError, "BASE_BOUNDARY_NOT_FOUND", "no loops")
     answer = pickle.loads(pickle.dumps(invalid_model("bad").with_context(reason="TRUNCATED")))
-    assert (answer.code, answer.message, answer.context) == ("INVALID_MODEL", "bad", {"reason": "TRUNCATED"})
+    assert (answer.code, answer.log_detail, answer.context) == ("INVALID_MODEL", "bad", {"reason": "TRUNCATED"})
