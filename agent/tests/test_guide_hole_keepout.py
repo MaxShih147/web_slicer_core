@@ -379,7 +379,7 @@ class TestFindingEveryHole:
 
     The orientation path wants the ONE end face that settles the drill
     direction, so it also demands connection edges onto perpendicular walls -
-    a test a hole opening onto a slot can fail. On 王月境 I15,I16 stent.stl that
+    a test a hole opening onto a slot can fail. On one real guide that
     left the second of two holes undetected and support heads sitting 0.2mm off
     its rim.
 
