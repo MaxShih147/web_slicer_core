@@ -19,7 +19,7 @@ from typing import Dict, Optional, Sequence
 from . import profiling
 from .config import JOBS_DIR, SLA_ENGINE_CLI, SLICER_ENGINE_CLI, EXPORT_PROJECT_3MF
 from .engine_job_queue import get_engine_job_queue, note_asked, serialized_engine_job
-from .errors import job_not_found
+from .errors import error_for, job_not_found
 from .power_throttling import disable_for_child
 from .models import JobStatus, SLAConfig, _extract_prz_timing_config
 from .preview_scale import preview_scale_for
@@ -286,6 +286,8 @@ def read_job_status(job_id: str) -> dict:
     if status_file.exists():
         with open(status_file, "r") as f:
             data = json.load(f)
+        if data.get("status") == JobStatus.FAILED.value and not data.get("trace_id"):
+            _adopt_older_failure(job_id, data)
     else:
         data = {
             "status": JobStatus.PENDING,
@@ -299,6 +301,49 @@ def read_job_status(job_id: str) -> dict:
     data.setdefault("error_fields", None)
     data.setdefault("error_values", None)
     return data
+
+
+def failure_record(
+    job_id: str,
+    error_code: Optional[str] = None,
+    error: Optional[str] = None,
+    error_detail: Optional[str] = None,
+    trace_id: Optional[str] = None,
+) -> dict:
+    """The fields that say a job failed (agent-error-response-hygiene).
+
+    ``error`` is sent to the caller, so only text the agent wrote; left out, it
+    is the text of ``error_code``. ``error_detail`` is the raw engine or
+    exception text and stays in the job folder. ``trace_id`` is made here, once
+    per failure, so every response about it carries the same one.
+    """
+    err = error_for(error_code, message=error, trace_id=trace_id)
+    logger.warning("Job %s failed: %s [traceId=%s]", job_id, error_code or err.code, err.trace_id)
+    return {
+        "status": JobStatus.FAILED.value,
+        "error": err.message,
+        "error_code": error_code,
+        "error_detail": error_detail,
+        "trace_id": err.trace_id,
+    }
+
+
+def _adopt_older_failure(job_id: str, data: dict) -> None:
+    """A failure an older agent wrote: its ``error`` may be raw text. Move that
+    to ``error_detail`` and keep the traceId made now for the next request."""
+    data.update(failure_record(job_id, data.get("error_code"), error_detail=data.get("error")))
+    status_file = get_job_status_file(job_id)
+    try:
+        tmp = status_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, status_file)
+    except OSError as exc:
+        logger.warning("Could not update job status %s: %s", status_file, exc)
+
+
+def exception_text(exc: BaseException) -> str:
+    """An exception for ``error_detail``: some have no text of their own."""
+    return f"{type(exc).__name__}: {exc}"
 
 
 def write_job_status(
@@ -315,8 +360,13 @@ def write_job_status(
     has_support_mesh: bool = False,
     has_hollow_mesh: bool = False,
     has_cut_mesh: bool = False,
+    error_detail: Optional[str] = None,
+    trace_id: Optional[str] = None,
 ):
     """Write the job status to disk.
+
+    For a FAILED job, ``error`` / ``error_detail`` / ``trace_id`` are as in
+    failure_record(): raw text goes into ``error_detail``, never ``error``.
 
     ``error_code`` carries the specific failure code for FAILED jobs;
     ``support_outcome`` carries a neutral marker (e.g. ``SUPPORT_NOT_NEEDED``)
@@ -340,6 +390,8 @@ def write_job_status(
         "has_hollow_mesh": has_hollow_mesh,
         "has_cut_mesh": has_cut_mesh,
     }
+    if status == JobStatus.FAILED:
+        data.update(failure_record(job_id, error_code, error, error_detail, trace_id))
     with open(status_file, "w") as f:
         json.dump(data, f)
 
@@ -366,7 +418,7 @@ def mark_job_cancelled(job_id: str, reason: str = "Cancelled") -> None:
         return  # no such job on disk: nothing to say
     if data.get("status") not in (JobStatus.PENDING.value, JobStatus.PROCESSING.value):
         return
-    data.update(status=JobStatus.FAILED.value, error=reason, error_code="JOB_CANCELLED")
+    data.update(failure_record(job_id, "JOB_CANCELLED", reason))
     status_file.write_text(json.dumps(data))
     clear_job_progress(job_id)
 
@@ -385,9 +437,7 @@ def interrupt_unfinished_jobs() -> int:
             data = json.loads(status_file.read_text())
             if data.get("status") not in (JobStatus.PENDING.value, JobStatus.PROCESSING.value):
                 continue
-            data["status"] = JobStatus.FAILED.value
-            data["error"] = "The agent restarted before this job finished"
-            data["error_code"] = "JOB_INTERRUPTED"
+            data.update(failure_record(status_file.parent.name, "JOB_INTERRUPTED"))
             status_file.write_text(json.dumps(data))
             marked += 1
         except (OSError, ValueError, AttributeError) as exc:
@@ -825,7 +875,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
             write_job_status(
                 job_id,
                 JobStatus.FAILED,
-                error=failure.error,
+                error_detail=failure.error,
                 error_code=failure.error_code,
                 error_fields=failure.fields,
                 error_values=failure.values,
@@ -875,7 +925,7 @@ async def run_slicing(job_id: str, config: Optional[SLAConfig] = None):
             asyncio.get_running_loop().run_in_executor(None, library_save.save_now, job_id)
 
     except Exception as e:
-        write_job_status(job_id, JobStatus.FAILED, error=str(e))
+        write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(e))
 
     finally:
         # 清除必須發生在終態寫入 status.json **之後**（spec：進度儲存生命週期）。
@@ -1027,7 +1077,7 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
                 write_job_status(
                     job_id,
                     JobStatus.FAILED,
-                    error=result.error,
+                    error_detail=result.error,
                     error_code=classification.error_code,
                     error_fields=classification.fields,
                     error_values=classification.values,
@@ -1050,7 +1100,7 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
                 has_support_mesh=True,
             )
         else:
-            write_job_status(job_id, JobStatus.FAILED, error=result.error)
+            write_job_status(job_id, JobStatus.FAILED, error_detail=result.error)
 
     except EngineTimeoutError as e:
         # The engine was killed for running too long. Leaving this function is
@@ -1065,7 +1115,7 @@ async def run_support_generation(job_id: str, config: Optional[SLAConfig] = None
             error_code="JOB_TIMEOUT",
         )
     except Exception as e:
-        write_job_status(job_id, JobStatus.FAILED, error=str(e))
+        write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(e))
 
 
 @serialized_engine_job
@@ -1111,7 +1161,7 @@ async def run_support_points_export(job_id: str, config: Optional[SLAConfig] = N
             write_job_status(
                 job_id,
                 JobStatus.FAILED,
-                error=result.error,
+                error_detail=result.error,
                 error_code=failure.error_code,
                 error_fields=failure.fields,
                 error_values=failure.values,
@@ -1122,7 +1172,7 @@ async def run_support_points_export(job_id: str, config: Optional[SLAConfig] = N
         write_job_status(
             job_id,
             JobStatus.FAILED,
-            error=str(e),
+            error_detail=exception_text(e),
             has_support_mesh=had_support_mesh,
         )
 
@@ -1171,7 +1221,7 @@ async def run_hollow_generation(job_id: str, config: Optional[SLAConfig] = None)
             write_job_status(
                 job_id,
                 JobStatus.FAILED,
-                error=result.error,
+                error_detail=result.error,
                 error_code=hollow_failure_code(
                     job_dir / "input" / "model.stl", config, result.error
                 ),
@@ -1188,7 +1238,7 @@ async def run_hollow_generation(job_id: str, config: Optional[SLAConfig] = None)
             error_code="JOB_TIMEOUT",
         )
     except Exception as e:
-        write_job_status(job_id, JobStatus.FAILED, error=str(e))
+        write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(e))
 
 
 def get_cut_mesh_path(job_id: str) -> Optional[Path]:
@@ -1298,7 +1348,7 @@ async def run_cut_operation(job_id: str, cut_height: float, keep_mode: str = "bo
                 has_cut_mesh=True,
             )
         else:
-            write_job_status(job_id, JobStatus.FAILED, error=result.error)
+            write_job_status(job_id, JobStatus.FAILED, error_detail=result.error)
 
     except Exception as e:
-        write_job_status(job_id, JobStatus.FAILED, error=str(e))
+        write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(e))

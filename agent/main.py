@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -43,7 +42,10 @@ from .jobs import (
     read_job_status,
     run_slicing,
 )
+from pydantic import ValidationError
+
 from .api_v2 import (
+    _config_validation_message,
     router as v2_router,
     prz_session_cleanup_loop,
     pending_job_spool_loop,
@@ -132,7 +134,12 @@ async def _model_store_purge_loop() -> None:
         await asyncio.sleep(86400)
 
 
+# Swagger, ReDoc and the schema are for developers (agent-error-response-hygiene):
+# without the schema URL, FastAPI serves none of the three.
+_api_docs = os.environ.get("AGENT_ENABLE_API_DOCS") == "1"
+
 app = FastAPI(
+    openapi_url="/openapi.json" if _api_docs else None,
     title="web_slicer_core Agent",
     description="Local agent for SLA slicing using the slicer engine CLI. Supports multiple frontends via versioned APIs.",
     version="0.2.0",
@@ -161,9 +168,8 @@ app.add_middleware(OriginWriteGuardMiddleware)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
-import traceback as _tb
 
-from .errors import APIError, file_not_found, internal_error, job_not_found, job_still_processing, job_failed, missing_body, validation_error
+from .errors import APIError, error_for, file_not_found, internal_error, job_not_found, job_still_processing, missing_body, validation_error
 
 
 def _cors_headers(request: Request) -> dict:
@@ -171,8 +177,18 @@ def _cors_headers(request: Request) -> dict:
     return cors_headers_for_request(request)
 
 
+def _log_error(request: Request, err: APIError, exc: Exception) -> None:
+    """Keep what the response leaves out, under the traceId the response has."""
+    logging.getLogger(__name__).error(
+        "%s %s: %s [traceId=%s] %s",
+        request.method, request.url.path, err.code, err.trace_id, err.log_detail, exc_info=exc,
+    )
+
+
 @app.exception_handler(APIError)
 async def api_error_handler(request: Request, exc: APIError):
+    if exc.log_detail:
+        _log_error(request, exc, exc)
     return exc.to_response(_cors_headers(request))
 
 
@@ -194,11 +210,8 @@ async def request_validation_handler(request: Request, exc: RequestValidationErr
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    err_text = _tb.format_exc()
-    log_path = Path(tempfile.gettempdir()) / "boolean_error.log"
-    with open(log_path, "a") as f:
-        f.write(f"\n=== GLOBAL {request.url.path} ===\n{err_text}\n")
     err = internal_error(str(exc))
+    _log_error(request, err, exc)
     return err.to_response(_cors_headers(request))
 
 # Include v2 API router (DS-Online compatible)
@@ -633,10 +646,13 @@ async def create_slicing_job(
         try:
             config_data = json.loads(config)
             sla_config = SLAConfig(**config_data)
-        except json.JSONDecodeError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid config JSON: {e}")
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid config JSON")
+        except ValidationError as e:  # which field, and why: the agent's own rules
+            raise HTTPException(status_code=400, detail=f"Invalid config: {_config_validation_message(e)}")
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid config: {e}")
+            logging.getLogger(__name__).warning("Invalid config: %s", e)
+            raise HTTPException(status_code=400, detail="Invalid config")
 
     # Create job
     job_id = create_job_id()
@@ -649,7 +665,8 @@ async def create_slicing_job(
         with open(input_path, "wb") as f:
             f.write(content)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}")
+        logging.getLogger(__name__).exception("Failed to save the upload of job %s", job_id)
+        raise HTTPException(status_code=500, detail="Failed to save file")
 
     # Schedule slicing in background
     background_tasks.add_task(run_slicing, job_id, sla_config)
@@ -1104,7 +1121,7 @@ def _finished_ortho_output(job_id: str) -> Path:
     status_data = read_job_status(job_id)
     status = status_data.get("status")
     if status == JobStatus.FAILED.value:
-        raise job_failed(status_data.get("error"))
+        raise error_for("JOB_FAILED", message=status_data.get("error"), trace_id=status_data.get("trace_id"))
     if status != JobStatus.COMPLETED.value:
         raise job_still_processing()
     return get_job_dir(job_id) / "output"

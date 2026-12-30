@@ -20,6 +20,7 @@ Async is driven synchronously via asyncio.run (no pytest-asyncio dependency).
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -229,10 +230,11 @@ class TestWithinLimitUnchanged:
             if stl_on_disk:
                 (job_dir / "output" / "model_support.stl").write_bytes(b"solid support\n")
             asyncio.run(jobs.run_support_generation(job_id))
-            return tuple(
-                (job_dir / name).read_bytes()
-                for name in ("status.json", "stdout_support.log", "stderr_support.log")
-            )
+            status = json.loads((job_dir / "status.json").read_text())
+            status.pop("trace_id", None)  # one per failure, so never the same twice
+            return (status, *(
+                (job_dir / name).read_bytes() for name in ("stdout_support.log", "stderr_support.log")
+            ))
 
         bounded = run("bounded", 120)
         unbounded = run("unbounded", None)

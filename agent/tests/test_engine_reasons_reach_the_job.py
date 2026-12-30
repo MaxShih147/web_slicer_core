@@ -95,7 +95,8 @@ def test_a_points_export_without_a_file_or_a_reason_uses_the_fallback(stdout, jo
     status = _run("points", job)
     assert status["status"] == JobStatus.FAILED.value
     assert status["error_code"] == "SUPPORT_GENERATION_FAILED"
-    assert "something went wrong" in status["error"]
+    assert "something went wrong" in status["error_detail"]
+    assert "something went wrong" not in status["error"]
 
 
 def test_a_points_export_that_wrote_its_file_still_succeeds(job, monkeypatch):

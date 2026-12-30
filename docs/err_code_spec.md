@@ -56,7 +56,7 @@ hand-maintained prose and is left untouched by --write. -->
 | `SUPPORT_POINTS_REQUIRED` | 422 | false | 缺少必要支撐點（`Cannot proceed without support points`） |
 | `SUPPORT_PAD_GAP_CONFLICT` | 422 | false | 支撐柱底部落於物件與 pad 的間隙（pillar/pad gap 衝突） |
 | `MODEL_OUT_OF_BOUNDS` | 422 | false | 沒有物件完全落在成型體積內（`no object is fully inside the print volume`） |
-| `SUPPORT_GENERATION_FAILED` | 422 | false | 支撐生成失敗且無法歸因至更具體代碼（fail-closed fallback，附原始 stdout/stderr） |
+| `SUPPORT_GENERATION_FAILED` | 422 | false | 支撐生成失敗且無法歸因至更具體代碼（fail-closed fallback，原始 stdout/stderr 只留在 job 資料夾） |
 | `SUPPORT_POINTS_MODEL_MISMATCH` | 422 | false | 匯入的支撐點與目前模型不符（依指紋比對判定），不可重試，只能對目前模型重新產生支撐點 |
 | `SUPPORT_POINT_SAMPLING_FAILED` | 422 | false | 引擎的支撐點取樣演算法失敗，無法在此模型上取樣出支撐島；建議微調模型擺放角度後重試（`SLA support point generator has failed.`） |
 | `SHRINKAGE_COMPENSATION_INVALID` | 422 | false | 物件的縮放與收縮補償使轉換矩陣不可逆（零縮放或零收縮補償），支撐點座標無法映射回輸入模型（`the object transform is not invertible`） |
@@ -250,7 +250,7 @@ hand-maintained prose and is left untouched by --write. -->
 - SUPPORT_POINT_SAMPLING_FAILED // 支撐點取樣演算法失敗（merge-engine-result-classifiers 新增）
 - SHRINKAGE_COMPENSATION_INVALID // 收縮補償導致轉換矩陣不可逆（merge-engine-result-classifiers 新增）
 - MODEL_OUT_OF_BOUNDS // 沒有物件完全落在成型體積內
-- SUPPORT_GENERATION_FAILED // 無法歸因的 fail-closed fallback（附原始 stdout/stderr）
+- SUPPORT_GENERATION_FAILED // 無法歸因的 fail-closed fallback（原始 stdout/stderr 只留在 job 資料夾）
 
 **中性結果（非錯誤，job 狀態為 `COMPLETED`）：**
 

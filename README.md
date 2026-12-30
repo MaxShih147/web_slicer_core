@@ -118,7 +118,7 @@ Frontend runs at `http://localhost:5174`
 |-----------|-----|-------------|
 | **React UI** | http://localhost:5174 | Main frontend - slicing, preview, supports, hollow |
 | **Boolean Test** | http://localhost:5179/test/boolean | Experimental boolean operations test page |
-| **API Docs** | http://localhost:5179/docs | Swagger UI for API exploration |
+| **API Docs** | http://localhost:5179/docs | Swagger UI for API exploration. Off by default: start the agent with `AGENT_ENABLE_API_DOCS=1` |
 
 ## De-identification notes
 
@@ -629,6 +629,13 @@ Build the fork first: `scripts\build_prusaslicer_fork_windows.bat`. Ensure you r
 ### "tbb was not found" when installing dependencies (Windows)
 
 The `manifold3d` package needs TBB to build. Follow [Windows setup](#windows-setup): install TBB via vcpkg, set `VCPKG_ROOT` or `CMAKE_PREFIX_PATH`, then run `scripts\run_agent.bat` again.
+
+### Finding the original error behind a `traceId`
+
+Error responses never contain engine output or exception text, only the agent's own message and a `traceId`. The original text stays on the computer that ran the agent:
+
+- **A failed job**: open `status.json` in the job's folder (`<jobs folder>/<job id>/`). `trace_id` matches the response, `error_detail` is the original text, and the `stderr*.log` / `stdout*.log` files beside it are the full engine output. Without the job id, search the agent log for the `traceId`: the line names the job.
+- **Any other error**: search the agent log for the `traceId`. The entry has the request path and the traceback. A development agent logs to its terminal; the packaged app keeps the log in `backend.log` in its user data folder.
 
 ### "CLI not available"
 

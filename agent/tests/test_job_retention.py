@@ -505,7 +505,7 @@ class TestBoolean:
         response = _post_boolean(client)
         assert response.status_code == 500
         assert response.json()["code"] == "INTERNAL_ERROR"
-        assert "boom" in response.text
+        assert "boom" not in response.text
         assert self._only_status(store) == "failed"
 
     def test_exception_after_the_operation_marks_the_job_failed(self, client, store, monkeypatch):
@@ -519,7 +519,7 @@ class TestBoolean:
 
         monkeypatch.setattr(api_v2.shutil, "copy2", copy2)
         response = _post_boolean(client, "parent")
-        assert response.status_code == 500 and "disk full" in response.text
+        assert response.status_code == 500 and "disk full" not in response.text
         assert self._only_status(store) == "failed"
 
 

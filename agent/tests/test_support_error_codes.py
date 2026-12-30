@@ -58,10 +58,11 @@ class TestSupportFactoryShape:
     @pytest.mark.parametrize(
         "factory,code,http_status,retryable", SUPPORT_FACTORY_CASES
     )
-    def test_factory_detail_override(self, factory, code, http_status, retryable):
-        """1.1: 傳入 detail 時作為 message，但 code/status/retryable 不變。"""
+    def test_factory_keeps_raw_text_out_of_the_message(self, factory, code, http_status, retryable):
+        """1.1: 傳入的原始文字只進 log_detail，code/status/retryable 不變。"""
         err = factory("custom detail")
-        assert err.message == "custom detail"
+        assert err.log_detail == "custom detail"
+        assert "custom detail" not in err.message
         assert err.code == code
         assert err.http_status == http_status
         assert err.retryable is retryable
