@@ -751,7 +751,7 @@ async def keep_supports_out_of_guide_holes(
 
     # EVERY hole, not the one the orientation settled on. The orientation path
     # demands connection edges onto perpendicular walls as well, which a hole
-    # opening onto a slot can fail - on 王月境 I15,I16 stent.stl that left the
+    # opening onto a slot can fail - on one real guide that left the
     # second of two holes undetected and supports landing on its rim. See
     # find_drill_cylinders_for_keepout for what it asks instead, and for how it
     # still finds the holes of a guide the user has tilted.
