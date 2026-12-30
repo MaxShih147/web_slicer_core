@@ -32,8 +32,10 @@ from . import api_v2, model_store
 from .api_v2 import V2OrthoProcessRequest, V2Response, V2StoredModel
 from .compute_process import run_in_process
 from .engine_job_queue import get_engine_job_queue
-from .errors import APIError, job_not_found, missing_body, validation_error
-from .jobs import create_job, create_job_id, mark_job_cancelled, run_support_generation, write_job_status
+from .errors import APIError, job_failed, job_not_found, missing_body, validation_error
+from .jobs import (
+    create_job, create_job_id, exception_text, mark_job_cancelled, run_support_generation, write_job_status,
+)
 from .models import JobStatus
 from .ortho_pipeline import run_ortho_pipeline
 from .sla_operations import GUIDE_ORIENT_TIMEOUT_SEC, EngineTimeoutError, time_limit
@@ -171,10 +173,14 @@ async def _run_batch(job_id: str) -> None:
             except EngineTimeoutError as exc:
                 _fail(item, "JOB_TIMEOUT", f"Orientation timed out after {exc.timeout_sec:g} seconds")
             except APIError as exc:
+                logger.warning(
+                    "[auto_process:%s] item %s failed: %s [traceId=%s] %s",
+                    job_id, item.id, exc.code, exc.trace_id, exc.log_detail or "",
+                )
                 _fail(item, exc.code, exc.message)
             except Exception as exc:  # one model's failure is that model's alone
                 logger.exception("[auto_process:%s] item %s failed", job_id, item.id)
-                _fail(item, "JOB_FAILED", str(exc))
+                _fail(item, "JOB_FAILED", job_failed().message)  # its own text is in the log
         write_job_status(job_id, JobStatus.COMPLETED)
 
     try:
@@ -189,7 +195,7 @@ async def _run_batch(job_id: str) -> None:
                 _fail(item, "JOB_CANCELLED", "The run was cancelled")
     except Exception as exc:
         logger.exception("[auto_process:%s] job failed", job_id)
-        write_job_status(job_id, JobStatus.FAILED, error=str(exc))
+        write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(exc))
     finally:
         batch.finished_at = time.monotonic()
 

@@ -312,7 +312,7 @@ _SUPPORT: Tuple[ErrorCodeSpec, ...] = (
         http_status=422,
         retryable=False,
         owner="python",
-        note="支撐生成失敗且無法歸因至更具體代碼（fail-closed fallback，附原始 stdout/stderr）",
+        note="支撐生成失敗且無法歸因至更具體代碼（fail-closed fallback，原始 stdout/stderr 只留在 job 資料夾）",
     ),
     ErrorCodeSpec(
         code="SUPPORT_POINTS_MODEL_MISMATCH",

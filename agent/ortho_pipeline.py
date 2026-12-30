@@ -33,7 +33,7 @@ from .base_chamfer import chamfer_existing_base, detect_base_chamfer, wall_can_t
 from .compute_process import run_in_process
 from .engine_job_queue import serialized_engine_job
 from .errors import ProcessingError
-from .jobs import get_job_dir, write_job_status
+from .jobs import exception_text, failure_record, get_job_dir, write_job_status
 from .models import BooleanOperation, JobStatus, SLAConfig
 from .sla_operations import (
     EngineTimeoutError,
@@ -1083,9 +1083,11 @@ async def run_ortho_pipeline(job_id: str, **params):
             status_data = json.loads(status_file.read_text())
         except (OSError, ValueError):
             status_data = {}
-        status_data["status"] = "failed"
-        status_data["error"] = str(e)
-        status_data["error_code"] = "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else None
+        status_data.update(failure_record(
+            job_id,
+            "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else None,
+            error_detail=exception_text(e),
+        ))
         with open(status_file, "w") as f:
             json.dump(status_data, f)
 
@@ -1557,13 +1559,12 @@ async def _run_ortho_pipeline_steps(
 
     except Exception as e:
         logger.exception(f"[ortho_pipeline:{job_id}] Pipeline failed")
-        status_data["status"] = "failed"
-        status_data["error"] = str(e)
         # The hollow step is the only one that runs the engine; the agent kills
         # it past its limit (generate_hollow) and that is a timeout, not a crash.
-        status_data["error_code"] = (
+        error_code = (
             "JOB_TIMEOUT" if isinstance(e, EngineTimeoutError) else (e.code if isinstance(e, ProcessingError) else None)
         )
+        status_data.update(failure_record(job_id, error_code, error_detail=exception_text(e)))
         status_file = get_job_dir(job_id) / "status.json"
         with open(status_file, "w") as f:
             json.dump(status_data, f)

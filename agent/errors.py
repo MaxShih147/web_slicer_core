@@ -1,4 +1,10 @@
-"""Structured API error codes matching err_code_spec.md."""
+"""Structured API error codes matching err_code_spec.md.
+
+What leaves this computer and what stays (agent-error-response-hygiene):
+``message`` is sent to the caller, so it holds only text the agent wrote.
+Engine output and exception text go into ``log_detail``, which is never sent.
+A factory argument named ``log_detail`` is the second kind, ``message`` the first.
+"""
 
 import inspect
 import secrets
@@ -16,6 +22,7 @@ class APIError(Exception):
         http_status: int,
         retryable: bool = False,
         details: Optional[list] = None,
+        log_detail: Optional[str] = None,
     ):
         self.code = code
         self.message = message
@@ -26,6 +33,8 @@ class APIError(Exception):
         # existing error response stays byte-for-byte the same.
         self.details = details
         self.trace_id = secrets.token_hex(6)  # 12-char hex
+        # Raw engine or exception text, for the log on this computer only.
+        self.log_detail = log_detail
         # What the caller needs to explain the error, emitted beside traceId.
         self.context: dict = {}
         super().__init__(message)
@@ -43,12 +52,14 @@ class APIError(Exception):
         # Raised in a compute process and re-raised in the agent (compute_process):
         # the default pickling would call APIError(message) and fail.
         args = (self.code, self.message, self.http_status, self.retryable, self.details)
-        return (APIError, args, {"context": self.context})
+        # The traceId and the raw text are what link a response to the log.
+        state = {"context": self.context, "trace_id": self.trace_id, "log_detail": self.log_detail}
+        return (APIError, args, state)
 
     def to_response(self, headers: dict = None) -> JSONResponse:
         data = {
-            "retryable": self.retryable,
-            "traceId": self.trace_id,
+        "retryable": self.retryable,
+        "traceId": self.trace_id,
         }
         if self.details is not None:
             data["errors"] = self.details
@@ -56,10 +67,10 @@ class APIError(Exception):
         return JSONResponse(
             status_code=self.http_status,
             content={
-                "success": False,
-                "code": self.code,
-                "message": self.message,
-                "data": data,
+        "success": False,
+        "code": self.code,
+        "message": self.message,
+        "data": data,
             },
             headers=headers or {},
         )
@@ -69,7 +80,8 @@ class ProcessingError(RuntimeError):
     """A geometry step failed for a known reason.
 
     ``code`` is a registered error code. The step raises it; the endpoint or
-    the job that runs the step reports it. Any other exception stays an
+    the job that runs the step reports it, with the code's own text: the
+    message given here may quote an exception, so it is kept for the log. Any other exception stays an
     unexpected one (INTERNAL_ERROR / JOB_FAILED).
     """
 
@@ -84,12 +96,18 @@ class ProcessingError(RuntimeError):
 
 # ─── factory functions ────────────────────────────────────────────────────────
 
-def internal_error(message: str) -> APIError:
-    return APIError("INTERNAL_ERROR", message, 500, retryable=True)
+def internal_error(log_detail: str = None) -> APIError:
+    return APIError(
+        "INTERNAL_ERROR",
+        "The agent hit an unexpected error",
+        500,
+        retryable=True,
+        log_detail=log_detail,
+    )
 
 
-def validation_error(message: str) -> APIError:
-    return APIError("VALIDATION_ERROR", message, 400, retryable=False)
+def validation_error(message: str = "The request is not valid", log_detail: str = None) -> APIError:
+    return APIError("VALIDATION_ERROR", message, 400, retryable=False, log_detail=log_detail)
 
 
 def missing_body(message: str = "Required field or file is missing") -> APIError:
@@ -102,8 +120,8 @@ def origin_forbidden(message: str = "Origin not allowed") -> APIError:
 
 
 
-def config_validation_error(message: str) -> APIError:
-    return APIError("CONFIG_VALIDATION_ERROR", message, 422, retryable=False)
+def config_validation_error(message: str = "The config is not valid", log_detail: str = None) -> APIError:
+    return APIError("CONFIG_VALIDATION_ERROR", message, 422, retryable=False, log_detail=log_detail)
 
 
 def job_not_found(job_id: str = None) -> APIError:
@@ -129,89 +147,93 @@ def job_still_processing() -> APIError:
     )
 
 
-def job_failed(error: str = None) -> APIError:
-    msg = f"Job failed: {error}" if error else "Job execution failed"
-    return APIError("JOB_FAILED", msg, 409, retryable=False)
+def job_failed(log_detail: str = None) -> APIError:
+    return APIError("JOB_FAILED", "Job execution failed", 409, retryable=False, log_detail=log_detail)
 
 
-def job_timeout(error: str = None) -> APIError:
-    return APIError("JOB_TIMEOUT", error or "Job ran past its time limit", 409, retryable=False)
+def job_timeout(message: str = None) -> APIError:
+    return APIError("JOB_TIMEOUT", message or "Job ran past its time limit", 409, retryable=False)
 
 
-def job_cancelled(error: str = None) -> APIError:
-    return APIError("JOB_CANCELLED", error or "The job was cancelled", 409, retryable=True)
+def job_cancelled(message: str = None) -> APIError:
+    return APIError("JOB_CANCELLED", message or "The job was cancelled", 409, retryable=True)
 
 
-def job_interrupted(error: str = None) -> APIError:
+def job_interrupted(message: str = None) -> APIError:
     return APIError(
         "JOB_INTERRUPTED",
-        error or "The agent restarted before this job finished",
+        message or "The agent restarted before this job finished",
         409,
         retryable=True,
     )
 
 
-def model_not_found(detail: str = None) -> APIError:
+def model_not_found(message: str = None) -> APIError:
     return APIError(
         "MODEL_NOT_FOUND",
-        detail or "No model found for this job",
+        message or "No model found for this job",
         404,
         retryable=False,
     )
 
 
-def invalid_model(detail: str = None) -> APIError:
+def invalid_model(log_detail: str = None) -> APIError:
     return APIError(
         "INVALID_MODEL",
-        detail or "STL content is corrupted or format is invalid",
+        "STL content is corrupted or format is invalid",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def file_not_found(detail: str = None) -> APIError:
+def file_not_found(message: str = None) -> APIError:
     return APIError(
         "FILE_NOT_FOUND",
-        detail or "Output file not found",
+        message or "Output file not found",
         404,
         retryable=False,
     )
 
 
-def boolean_failed(detail: str = None) -> APIError:
+def boolean_failed(log_detail: str = None) -> APIError:
     return APIError(
         "BOOLEAN_FAILED",
-        detail or "Boolean geometry operation failed",
+        "Boolean geometry operation failed",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def boolean_invalid_mesh(detail: str = None) -> APIError:
+def boolean_invalid_mesh(log_detail: str = None) -> APIError:
     return APIError(
         "BOOLEAN_INVALID_MESH",
-        detail or "The model mesh contains geometry errors and could not be processed.",
+        "The model mesh contains geometry errors and could not be processed.",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def boolean_tool_mesh_invalid(detail: str = None) -> APIError:
+def boolean_tool_mesh_invalid(log_detail: str = None) -> APIError:
     return APIError(
         "BOOLEAN_TOOL_MESH_INVALID",
-        detail or "The second mesh (text, stabilizer bar, ...) contains geometry errors "
-                  "and could not be processed.",
+        "The second mesh (text, stabilizer bar, ...) contains geometry errors "
+        "and could not be processed.",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def boolean_empty_result(detail: str = None) -> APIError:
+def boolean_empty_result(log_detail: str = None) -> APIError:
     return APIError(
         "BOOLEAN_EMPTY_RESULT",
-        detail or "Boolean operation resulted in empty mesh",
+        "Boolean operation resulted in empty mesh",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
@@ -224,68 +246,75 @@ def no_drain_holes() -> APIError:
     )
 
 
-def no_hex_grid_cells(detail: str = None) -> APIError:
+def no_hex_grid_cells(log_detail: str = None) -> APIError:
     return APIError(
         "NO_HEX_GRID_CELLS",
-        detail or "Hex grid algorithm produced no cells; parameters may exceed hollow mesh bounds",
+        "Hex grid algorithm produced no cells; parameters may exceed hollow mesh bounds",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def hollow_generation_failed(detail: str = None) -> APIError:
+def hollow_generation_failed(log_detail: str = None) -> APIError:
     return APIError(
         "HOLLOW_GENERATION_FAILED",
-        detail or "Hollow interior mesh could not be generated",
+        "Hollow interior mesh could not be generated",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def hollow_model_too_thin(detail: str = None) -> APIError:
+def hollow_model_too_thin(log_detail: str = None) -> APIError:
     return APIError(
         "HOLLOW_MODEL_TOO_THIN",
-        detail or "The model has no interior space left at this wall thickness",
+        "The model has no interior space left at this wall thickness",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def hollow_invalid_mesh(detail: str = None) -> APIError:
+def hollow_invalid_mesh(log_detail: str = None) -> APIError:
     return APIError(
         "HOLLOW_INVALID_MESH",
-        detail or "The model is not closed, so it has no interior to hollow",
+        "The model is not closed, so it has no interior to hollow",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
 # ─── base generation error codes ──────────────────────────────────────────────
 
-def base_boundary_not_found(detail: str = None) -> APIError:
+def base_boundary_not_found(log_detail: str = None) -> APIError:
     return APIError(
         "BASE_BOUNDARY_NOT_FOUND",
-        detail or "The model has no open boundary to build a base from",
+        "The model has no open boundary to build a base from",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def base_boundary_lost_after_orient(detail: str = None) -> APIError:
+def base_boundary_lost_after_orient(log_detail: str = None) -> APIError:
     return APIError(
         "BASE_BOUNDARY_LOST_AFTER_ORIENT",
-        detail or "The model's opening closed up once the model was oriented",
+        "The model's opening closed up once the model was oriented",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def base_generation_failed(detail: str = None) -> APIError:
+def base_generation_failed(log_detail: str = None) -> APIError:
     return APIError(
         "BASE_GENERATION_FAILED",
-        detail or "The base could not be generated",
+        "The base could not be generated",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
@@ -295,70 +324,77 @@ def base_generation_failed(detail: str = None) -> APIError:
 # 的 422 / retryable=False 慣例；SUPPORT_NOT_NEEDED 屬中性 supportOutcome，非
 # 錯誤，不在此註冊。
 
-def support_head_too_wide(detail: str = None) -> APIError:
+def support_head_too_wide(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_HEAD_TOO_WIDE",
-        detail or "Support pinhead diameter is invalid for the given geometry",
+        "Support pinhead diameter is invalid for the given geometry",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_head_penetration_invalid(detail: str = None) -> APIError:
+def support_head_penetration_invalid(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_HEAD_PENETRATION_INVALID",
-        detail or "Support head penetration value is invalid",
+        "Support head penetration value is invalid",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_elevation_too_low(detail: str = None) -> APIError:
+def support_elevation_too_low(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_ELEVATION_TOO_LOW",
-        detail or "Object elevation is too low for support generation",
+        "Object elevation is too low for support generation",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_points_required(detail: str = None) -> APIError:
+def support_points_required(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_POINTS_REQUIRED",
-        detail or "Cannot proceed without support points",
+        "Cannot proceed without support points",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_pad_gap_conflict(detail: str = None) -> APIError:
+def support_pad_gap_conflict(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_PAD_GAP_CONFLICT",
-        detail or "Support pillar endings conflict with the object/pad gap",
+        "Support pillar endings conflict with the object/pad gap",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def model_out_of_bounds(detail: str = None) -> APIError:
+def model_out_of_bounds(log_detail: str = None) -> APIError:
     return APIError(
         "MODEL_OUT_OF_BOUNDS",
-        detail or "No object is fully inside the print volume",
+        "No object is fully inside the print volume",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_generation_failed(detail: str = None) -> APIError:
+def support_generation_failed(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_GENERATION_FAILED",
-        detail or "Support mesh generation failed",
+        "Support mesh generation failed",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_points_model_mismatch(detail: str = None) -> APIError:
+def support_points_model_mismatch(log_detail: str = None) -> APIError:
     """The imported support point list does not describe the model being sliced.
 
     Not retryable: the fingerprint comparison is deterministic, so replaying the
@@ -367,25 +403,26 @@ def support_points_model_mismatch(detail: str = None) -> APIError:
     """
     return APIError(
         "SUPPORT_POINTS_MODEL_MISMATCH",
-        detail
-        or "The supplied support points do not match this model; "
-           "regenerate them from the current model",
+        "The supplied support points do not match this model; "
+        "regenerate them from the current model",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_point_sampling_failed(detail: str = None) -> APIError:
+def support_point_sampling_failed(log_detail: str = None) -> APIError:
     return APIError(
         "SUPPORT_POINT_SAMPLING_FAILED",
-        detail or "The SLA support point generator failed to sample this model; "
-                  "try adjusting the model's orientation slightly",
+        "The SLA support point generator failed to sample this model; "
+        "try adjusting the model's orientation slightly",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def support_mesh_export_failed(detail: str = None) -> APIError:
+def support_mesh_export_failed(log_detail: str = None) -> APIError:
     """The support was generated, but its STL could not be written.
 
     500 and retryable, unlike the other support codes: a failed file write is
@@ -394,31 +431,37 @@ def support_mesh_export_failed(detail: str = None) -> APIError:
     """
     return APIError(
         "SUPPORT_MESH_EXPORT_FAILED",
-        detail or "The support mesh was generated but could not be written to disk",
+        "The support mesh was generated but could not be written to disk",
         500,
         retryable=True,
+        log_detail=log_detail,
     )
 
 
-def shrinkage_compensation_invalid(detail: str = None) -> APIError:
+def shrinkage_compensation_invalid(log_detail: str = None) -> APIError:
     return APIError(
         "SHRINKAGE_COMPENSATION_INVALID",
-        detail or "The object transform is not invertible (a zero scale or a zero "
-                  "shrinkage compensation), so support points cannot be mapped back "
-                  "to the input model",
+        "The object transform is not invertible (a zero scale or a zero "
+        "shrinkage compensation), so support points cannot be mapped back "
+        "to the input model",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
 # fix-support-zero-param-engine-hang D3. `errors` has a default so
 # factory_registry() can still call these with the required argument only.
 
-def support_param_invalid(message: str, errors: Optional[list] = None) -> APIError:
+def support_param_invalid(
+    message: str = "A support setting is outside its allowed range", errors: Optional[list] = None
+) -> APIError:
     return APIError("SUPPORT_PARAM_INVALID", message, 422, retryable=False, details=errors)
 
 
-def support_point_param_invalid(message: str, errors: Optional[list] = None) -> APIError:
+def support_point_param_invalid(
+    message: str = "A support point setting is outside its allowed range", errors: Optional[list] = None
+) -> APIError:
     return APIError("SUPPORT_POINT_PARAM_INVALID", message, 422, retryable=False, details=errors)
 
 
@@ -426,48 +469,53 @@ def support_point_param_invalid(message: str, errors: Optional[list] = None) -> 
 # Correspond to classified SLA slicing failures (see slicing_classifier.py).
 # Follow the same 422 / retryable=False convention as the geometry-failure family.
 
-def pad_config_invalid(detail: str = None) -> APIError:
+def pad_config_invalid(log_detail: str = None) -> APIError:
     return APIError(
         "PAD_CONFIG_INVALID",
-        detail or "Pad brim size is too small for the current configuration",
+        "Pad brim size is too small for the current configuration",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def exposure_time_out_of_range(detail: str = None) -> APIError:
+def exposure_time_out_of_range(log_detail: str = None) -> APIError:
     return APIError(
         "EXPOSURE_TIME_OUT_OF_RANGE",
-        detail or "Exposure time is outside the printer profile bounds",
+        "Exposure time is outside the printer profile bounds",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def model_mesh_unsliceable(detail: str = None) -> APIError:
+def model_mesh_unsliceable(log_detail: str = None) -> APIError:
     return APIError(
         "MODEL_MESH_UNSLICEABLE",
-        detail or "Model mesh cannot be sliced; the geometry may be broken or non-manifold",
+        "Model mesh cannot be sliced; the geometry may be broken or non-manifold",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def unprintable_object(detail: str = None) -> APIError:
+def unprintable_object(log_detail: str = None) -> APIError:
     return APIError(
         "UNPRINTABLE_OBJECT",
-        detail or "Model contains layers that cannot be printed; try adjusting support settings",
+        "Model contains layers that cannot be printed; try adjusting support settings",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
-def pad_generation_failed(detail: str = None) -> APIError:
+def pad_generation_failed(log_detail: str = None) -> APIError:
     return APIError(
         "PAD_GENERATION_FAILED",
-        detail or "Pad mesh could not be generated for this model with the current configuration",
+        "Pad mesh could not be generated for this model with the current configuration",
         422,
         retryable=False,
+        log_detail=log_detail,
     )
 
 
@@ -491,12 +539,9 @@ def factory_registry() -> dict:
         sig = inspect.signature(fn)
         if sig.return_annotation is not APIError:
             continue  # excludes this function itself (-> dict), not an error factory
-        kwargs = {
-            name: "test-value"
-            for name, param in sig.parameters.items()
-            if param.default is inspect.Parameter.empty
-        }
-        code = fn(**kwargs).code
+        if any(p.default is inspect.Parameter.empty for p in sig.parameters.values()):
+            continue  # error_for() below: every factory can be called with nothing
+        code = fn().code
         if code in registry:
             raise ValueError(
                 f"two factories produce code={code!r}: {registry[code].__name__} and "
@@ -504,3 +549,28 @@ def factory_registry() -> dict:
             )
         registry[code] = fn
     return registry
+
+
+_factories: dict = {}
+
+
+def error_for(
+    code: Optional[str],
+    message: str = None,
+    log_detail: str = None,
+    trace_id: str = None,
+) -> APIError:
+    """The error for *code*, JOB_FAILED when there is no such code.
+
+    ``message`` replaces the code's own text and must be written by the agent.
+    ``trace_id`` is given when the failure was recorded earlier and has one.
+    """
+    if not _factories:
+        _factories.update(factory_registry())
+    err = _factories.get(code, job_failed)()
+    if message:
+        err.message = message
+    err.log_detail = log_detail
+    if trace_id:
+        err.trace_id = trace_id
+    return err

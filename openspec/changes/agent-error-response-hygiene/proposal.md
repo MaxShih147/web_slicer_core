@@ -22,7 +22,6 @@ agent 的錯誤回應會把原始錯誤文字原樣放進 `message`：引擎的 
 - 不改 DS-Online。畫面文字由 `code` 對應四語系，不使用 `message`。
 - 不改參數驗證錯誤的說明（例如哪個欄位超出範圍），那是 agent 自己的文字。
 - 不處理打包檢查、事件檢視器取證與法遵文件。
-- 不列入 1.0.8。
 
 ## Capabilities
 
@@ -38,7 +37,8 @@ agent 的錯誤回應會把原始錯誤文字原樣放進 `message`：引擎的 
 
 ## Impact
 
-- **程式**：`agent/errors.py`、`agent/jobs.py`、`agent/api_v2.py`、`agent/main.py`、`agent/sla_operations.py`、`agent/slicing_classifier.py`、`agent/support_classifier.py`、`agent/auto_process.py`、`agent/compute_process.py`。
+- **版本**：列入 1.0.8（2026-12-30 決定）。
+- **程式**：`agent/errors.py`、`agent/jobs.py`、`agent/api_v2.py`、`agent/main.py`、`agent/auto_process.py`、`agent/ortho_pipeline.py`。分類器與 `sla_operations.py` 不用改，它們的文字由 `jobs.py` 寫入 `error_detail`。
 - **API**：只有 `message`／`error`／v1 `detail` 的文字改變，以及同一失敗的 `traceId` 變成固定。
 - **測試**：比對錯誤原文的測試要改為比對 `code` 或本機紀錄。
 - **除錯**：開發者不能再從 DevTools 或 `dev-interface` 看到引擎原文，要到工作資料夾或 agent log 查。

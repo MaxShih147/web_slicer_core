@@ -37,14 +37,13 @@ from .errors import (
     job_timeout,
     APIError,
     ProcessingError,
-    boolean_failed,
     config_validation_error,
+    error_for,
     factory_registry,
     file_not_found,
     internal_error,
     invalid_model,
     job_already_executed,
-    job_failed,
     job_not_found,
     job_still_processing,
     missing_body,
@@ -53,7 +52,6 @@ from .errors import (
     no_hex_grid_cells,
     support_param_invalid,
     support_point_param_invalid,
-    support_points_required,
     validation_error,
 )
 from . import profiling
@@ -61,6 +59,7 @@ from .jobs import (
     create_job,
     create_job_id,
     delete_trash,
+    exception_text,
     get_drain_holes_path,
     get_hollow_mesh_path,
     get_input_model_path,
@@ -372,15 +371,16 @@ def _validate_model_bytes(content: bytes, field: str = "model") -> None:
     try:
         parse_indexed_mesh(content)
     except ValueError as exc:
-        raise invalid_model(f"{field} content is corrupted or format is invalid: {exc}")
+        raise invalid_model(f"{field}: {exc}")
 
 
 def _validate_stl_bytes(content: bytes, field: str = "model") -> None:
     """Raise invalid_model if *content* is not an STL the engine reads as intended."""
     problem = _stl_problem(content)
     if problem is not None:
-        raise invalid_model(
-            f"{field} STL content is corrupted or format is invalid: {problem}"
+        raise error_for(
+            "INVALID_MODEL",
+            message=f"{field} STL content is corrupted or format is invalid: {problem}",
         ).with_context(reason=_stl_problem_reason(content))
 
 
@@ -575,7 +575,7 @@ async def _compute(http: Optional[Request], limit_sec: float, fn, *args, **kwarg
             http, run_in_process(fn, *args, timeout_sec=time_limit(limit_sec), **kwargs)
         )
     except ProcessingError as exc:
-        raise _ERROR_CODE_FACTORIES[exc.code](str(exc)) from exc
+        raise error_for(exc.code, log_detail=str(exc)) from exc
 
 
 async def _land_model(model_data: dict, input_path) -> None:
@@ -819,11 +819,11 @@ if _codes_without_factories:
 
 def _error_from_status(status_data: dict) -> APIError:
     """Return the most specific APIError for a failed job based on its stored error_code."""
-    code = status_data.get("error_code")
-    factory = _ERROR_CODE_FACTORIES.get(code) if code else None
-    if factory:
-        return factory(status_data.get("error"))
-    return job_failed(status_data.get("error"))
+    return error_for(
+        status_data.get("error_code"),
+        message=status_data.get("error"),
+        trace_id=status_data.get("trace_id"),
+    )
 
 
 async def _run_step(step, *args, **kwargs):
@@ -832,7 +832,7 @@ async def _run_step(step, *args, **kwargs):
     try:
         return await asyncio.to_thread(step, *args, **kwargs)
     except ProcessingError as exc:
-        raise _ERROR_CODE_FACTORIES[exc.code](str(exc)) from exc
+        raise error_for(exc.code, log_detail=str(exc)) from exc
 
 
 def _job_status_or_raise(job_id: str) -> dict:
@@ -846,7 +846,9 @@ def _require_completed(status_data: dict, job_id: str) -> None:
     """Raise the appropriate error if the job is not completed."""
     status = status_data["status"]
     if status == JobStatus.FAILED.value:
-        raise job_failed(status_data.get("error"))
+        raise error_for(
+            "JOB_FAILED", message=status_data.get("error"), trace_id=status_data.get("trace_id")
+        )
     if status != JobStatus.COMPLETED.value:
         raise job_still_processing()
 
@@ -961,7 +963,7 @@ async def create_slice_job(request: V2SliceCreateRequest):
                 # A malformed structure the converter can't walk, e.g.
                 # "Print": null or a non-numeric "center". Rejected rather than
                 # let through, so a 0 hidden in it can't reach a pending job.
-                raise config_validation_error(f"config has an invalid structure: {exc}")
+                raise config_validation_error("config has an invalid structure", log_detail=str(exc))
         job_id = create_job_id()
         _pending_jobs[job_id] = {
             "config": request.config or {},
@@ -994,8 +996,8 @@ def _raise_for_first_problem(problems: List[ValidateProblemOut]) -> None:
             "; ".join(f"{'.'.join(p.fields)}: {p.suggestion}" for p in problems),
             errors=[{"loc": p.fields, "msg": p.suggestion} for p in problems],
         )
-    factory = _ERROR_CODE_FACTORIES.get(problem.code, config_validation_error)
-    raise factory(problem.suggestion).with_context(fields=problem.fields, values=problem.values)
+    code = problem.code if problem.code in _ERROR_CODE_FACTORIES else "CONFIG_VALIDATION_ERROR"
+    raise error_for(code, message=problem.suggestion).with_context(fields=problem.fields, values=problem.values)
 
 
 @router.put("/slices/{job_id}/config", response_model=V2Response)
@@ -1333,7 +1335,7 @@ async def execute_slice_job(
         if sla_config is not None:
             problem = param_rules.check_shrinkage_compensation(sla_config.model_dump())
             if problem is not None:
-                raise _ERROR_CODE_FACTORIES[problem.code](problem.suggestion).with_context(
+                raise error_for(problem.code, message=problem.suggestion).with_context(
                     fields=list(problem.fields), values=problem.values
                 )
 
@@ -1535,7 +1537,7 @@ async def set_support_points(job_id: str, request: Request):
     try:
         parsed = json.loads(raw)
     except Exception as exc:
-        raise validation_error(f"Support point list is not valid JSON: {exc}")
+        raise validation_error("Support point list is not valid JSON", log_detail=str(exc))
 
     if not isinstance(parsed, dict):
         raise validation_error("Support point list must be a JSON object")
@@ -1682,7 +1684,9 @@ async def get_brace_stl(job_id: str, prior_id: int):
 
     path = braces_output_dir(get_job_dir(job_id)) / f"brace_{prior_id}.stl"
     if not path.exists():
-        raise support_points_required(f"No brace to pillar {prior_id} for this job")
+        raise error_for(
+            "SUPPORT_POINTS_REQUIRED", message=f"No brace to pillar {prior_id} for this job"
+        )
 
     return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
@@ -1714,7 +1718,7 @@ async def set_prior_supports(job_id: str, request: Request):
     try:
         parsed = json.loads(raw)
     except Exception as exc:
-        raise validation_error(f"Prior pillar list is not valid JSON: {exc}")
+        raise validation_error("Prior pillar list is not valid JSON", log_detail=str(exc))
 
     if not isinstance(parsed, dict):
         raise validation_error("Prior pillar list must be a JSON object")
@@ -1859,7 +1863,7 @@ def _extend_bottom_file(hollow_path, bottom_z_threshold: float, extension_distan
         raise invalid_model(f"Hollow mesh could not be parsed: {exc}")
 
     if not triangles:
-        raise invalid_model("Hollow mesh is empty or invalid")
+        raise error_for("INVALID_MODEL", message="Hollow mesh is empty or invalid")
 
     # Find mesh min Z
     min_z = float("inf")
@@ -2109,9 +2113,12 @@ def _mark_boolean_failed(job_id: Optional[str], exc: Exception) -> None:
         return
     try:
         if isinstance(exc, APIError):  # past its limit, or the caller left: say which
-            write_job_status(job_id, JobStatus.FAILED, error=exc.message, error_code=exc.code)
+            write_job_status(
+                job_id, JobStatus.FAILED, error=exc.message, error_code=exc.code,
+                error_detail=exc.log_detail, trace_id=exc.trace_id,
+            )
         else:
-            write_job_status(job_id, JobStatus.FAILED, error=str(exc))
+            write_job_status(job_id, JobStatus.FAILED, error_detail=exception_text(exc))
     except Exception:
         logger.warning("Could not mark boolean job %s as failed", job_id, exc_info=True)
 
@@ -2181,13 +2188,12 @@ async def _boolean_operation_impl(mesh_a, mesh_b, operation, parent_job_id=None,
         raise internal_error(str(exc))
 
     if not result.success:
+        err = error_for(result.error_code or "BOOLEAN_FAILED")
         write_job_status(
-            job_id, JobStatus.FAILED, error=result.error, error_code=result.error_code
+            job_id, JobStatus.FAILED, error=err.message, error_code=result.error_code,
+            error_detail=result.error, trace_id=err.trace_id,
         )
-        if result.error_code:
-            # The factory's own message: result.error names an internal step.
-            raise _ERROR_CODE_FACTORIES[result.error_code]()
-        raise boolean_failed(result.error)
+        raise err
 
     try:
         if debug_dir and result.boolean_mesh_path and result.boolean_mesh_path.exists():
@@ -2418,7 +2424,7 @@ async def save_slice_to_library(job_id: str, request: Request):
         try:
             library_save.keep_request(job_id, json.loads(raw), request.headers.get("origin"))
         except (ValueError, TypeError, AttributeError) as exc:
-            raise validation_error(str(exc))
+            raise validation_error("The library-save request is not valid", log_detail=str(exc))
     elif not library_save.has_request(job_id):
         raise validation_error("No library-save request was kept for this job")
     state = None
@@ -3150,7 +3156,8 @@ async def parse_prz_endpoint(file: UploadFile = File(..., description="PRZ V3.0 
     try:
         prz = parse_prz(file_data)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        logger.warning("PRZ file could not be read: %s", exc)
+        raise HTTPException(status_code=400, detail="The file is not a valid PRZ file")
 
     session_id = str(uuid.uuid4())
     _prz_sessions[session_id] = (prz, time.time())

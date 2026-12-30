@@ -39,7 +39,9 @@
 
 ### D1：公開文字與原始文字分成兩個欄位
 
-`APIError` 分成 `message`（會送出）與 `detail`（只留在本機）。錯誤工廠的 `detail` 參數不再成為 `message`，改用工廠既有的預設文字。`internal_error()` 改用固定文字，例外字串放進 `detail`。
+`APIError` 分成 `message`（會送出）與 `log_detail`（只留在本機；不叫 `detail`，以免和既有的 `details` 混淆）。錯誤工廠的 `detail` 參數改名為 `log_detail`，不再成為 `message`，回應使用工廠既有的預設文字。`internal_error()` 也改用固定文字。需要送出特定句子時，呼叫端以 `error_for(code, message=…)` 明確指定。
+
+所有失敗狀態都由 `jobs.failure_record()` 產生，包括自行寫入 `status.json` 的 ortho 流程。
 
 `status.json` 的 `error` 只存公開文字，另外新增 `error_detail` 與 `trace_id`。
 
@@ -49,9 +51,9 @@ agent 自己寫的完整句子仍可作為公開文字，例如「引擎超過�
 
 ### D2：traceId 在失敗當下產生並保存
 
-寫入失敗狀態時產生 `trace_id`，與 `error_detail` 一起存入 `status.json`。之後建構 `APIError` 時沿用。`__reduce__` 一併帶上 `trace_id` 與 `detail`。
+寫入失敗狀態時產生 `trace_id`，與 `error_detail` 一起存入 `status.json`。之後建構 `APIError` 時沿用。`__reduce__` 一併帶上 `trace_id` 與 `log_detail`。
 
-非工作錯誤由 exception handler 以 agent logger 記錄 `traceId`、請求路徑與 traceback，並停止寫入 `boolean_error.log`。這樣內容會進入 Launcher 保存的 `backend.log`，不必到系統暫存目錄找。
+非工作錯誤（含端點自行攔截後改丟 `APIError` 的）由 `main.py` 的 exception handler 以 agent logger 記錄 `traceId`、請求路徑與 traceback，並停止寫入 `boolean_error.log`。這樣內容會進入 Launcher 保存的 `backend.log`，不必到系統暫存目錄找。
 
 - 不採用「只回傳工作編號」：非工作錯誤沒有工作編號。
 

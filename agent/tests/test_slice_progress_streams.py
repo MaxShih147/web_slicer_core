@@ -305,8 +305,9 @@ def test_nonzero_exit_marks_job_failed(slicing_env):
 
     status = _read_status(job_dir)
     assert status["status"] == JobStatus.FAILED.value
-    assert "Exit code 9" in status["error"]
-    assert "engine exploded" in status["error"]
+    assert "Exit code 9" in status["error_detail"]
+    assert "engine exploded" in status["error_detail"]
+    assert "engine exploded" not in status["error"]
 
 
 def test_stderr_is_persisted_in_full(slicing_env):
@@ -411,7 +412,7 @@ def test_missing_output_file_is_still_a_failure(slicing_env):
 
     status = _read_status(slicing_env["job_dir"])
     assert status["status"] == JobStatus.FAILED.value
-    assert "Output file not created" in status["error"]
+    assert "Output file not created" in status["error_detail"]
 
 
 def test_progress_cleared_when_an_exception_escapes(slicing_env):
@@ -665,7 +666,7 @@ def test_support_point_mismatch_is_attributed_end_to_end(slicing_env):
     status = _read_status(job_dir)
     assert status["status"] == JobStatus.FAILED.value
     assert status["error_code"] == "SUPPORT_POINTS_MODEL_MISMATCH"
-    assert MODEL_MISMATCH_MARKER in status["error"]
+    assert MODEL_MISMATCH_MARKER in status["error_detail"]
 
 
 def test_mismatch_status_maps_to_the_422_api_error(slicing_env):
