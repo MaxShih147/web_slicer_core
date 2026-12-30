@@ -27,5 +27,6 @@
 
 ## 4. 整體驗證
 
-- [ ] 4.1 DS-Online 接上修改後的 agent，各觸發一次切片、支撐與一鍵處理失敗：畫面文字與修改前相同，DevTools 的回應不含原文，且能用 `traceId` 在本機找到原文
+- [x] 4.1 DS-Online 接上修改後的 agent，各觸發一次切片、支撐與一鍵處理失敗：畫面文字與修改前相同，DevTools 的回應不含原文，且能用 `traceId` 在本機找到原文
+  - 結果（2026-12-30）：以 1.0.8 的 DS-Online 在 Chrome 分別接修改前、後的 agent，用必定失敗的假引擎觸發；切片、支撐、一鍵處理（Dental Model 與咬合板）的繁中畫面文字都相同，回應不含原文，`traceId` 在 `status.json` 都找得到原文。帳號、樹脂與檔案庫為模擬資料
 - [x] 4.2 `openspec validate agent-error-response-hygiene --strict` 通過

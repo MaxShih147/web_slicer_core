@@ -10,7 +10,9 @@
 （見 `add-pad-global-params` change 的範圍收斂紀錄）。
 
 ---
+
 ## Requirements
+
 ### Requirement: 標準底墊全域參數可透過 API 設定
 
 系統 SHALL 在 `SLAConfig` 新增以下 10 個底墊全域參數欄位，欄位名稱 SHALL 與
@@ -122,9 +124,9 @@ MUST NOT 落入通用兜底而回傳 HTTP 500 ＋ `retryable: true`。
 - **WHEN** 使用者送出的 `pad_brim_size`／`pad_wall_thickness`／`pad_wall_height`／
   `pad_wall_slope` 組合觸發引擎 `PadConfig::validate()` 的拒絕條件
 - **THEN** 系統 SHALL 將該組合原樣送給引擎（不在 API 層預先攔截）
-- **AND** 引擎的錯誤訊息原文 SHALL 可被 API 使用者取得（`/execute` 經
-  `slicing_classifier` 回傳 `PAD_CONFIG_INVALID`；`/generate-supports` 回傳
-  通用代碼並將原始 stderr 附於 `detail`）
+- **AND** `/execute` SHALL 以 `PAD_CONFIG_INVALID` 告知 API 使用者參數組合不合法
+- **AND** 引擎的錯誤訊息原文 SHALL 保存在使用者的電腦上，能以回應的 `traceId` 找到，
+  且 MUST NOT 放進 API 回應
 - **AND** 本 change SHALL NOT 為此新增或修改任何錯誤分類邏輯——分類器的
   對照表補完屬獨立 change 範圍
 
@@ -140,8 +142,6 @@ MUST NOT 落入通用兜底而回傳 HTTP 500 ＋ `retryable: true`。
 - **WHEN** 前端人員或 API 使用者查閱 `api/slicing_core.md`
 - **THEN** 該文件 SHALL 記載上述兩條組合條件
 - **AND** SHALL 說明這些條件由引擎在切片階段檢查，不在 API 驗證階段回報
-
----
 
 ## Behavioral Acceptance Table
 
